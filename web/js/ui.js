@@ -25,7 +25,11 @@ const rich = (html) => String(html || '').split('<br>').map(cleanLine).join('<br
 const color = (c, fallback = '#888888') => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : fallback);
 const dfmt = (d, opt = { weekday: 'short', day: 'numeric', month: 'numeric' }) => C.parse(d).toLocaleDateString('de-AT', opt);
 const monthName = (m) => C.parse(m + '-01').toLocaleDateString('de-AT', { month: 'long', year: 'numeric' });
-const badge = (t) => `<span class="badge" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</span>`;
+// Schichtname neben dem Zeichen; bei „Urlaub“ steht er schon darin
+const typeName = (t) => (C.isVacation(t) && /^urlaub$/i.test(t.name) ? '' : esc(t.name));
+const shiftBox = (t) => (C.isVacation(t) ? '<div class="shift vac">🌴<br>Urlaub</div>'
+  : `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>`);
+const badge = (t) => C.isVacation(t) ? '<span class="badge vac">🌴 Urlaub</span>' : `<span class="badge" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</span>`;
 const opts = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel) ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
 // ---------- Speichern ----------
@@ -95,6 +99,7 @@ async function sync() {
   }
   const res = await S.api(account.server, '/data', { method: 'PUT', token: account.token, body: { base: remote.version, blob: await S.seal(data, account.key) } });
   account.version = res.version;
+  account.recovery = remote.recovery;
   account.synced = Date.now();
   saveAccount();
   for (const share of data.shares) await publishShare(share);
@@ -130,7 +135,7 @@ function entryLine(date, e) {
   if (!t) return '';
   const times = t.start && t.start !== t.end ? `${t.start}–${t.end}${t.start2 ? ` / ${t.start2}–${t.end2}` : ''}` : '';
   const tasks = (e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)}${x.count ? ` · ${esc(x.count)}×` : ''}${x.note ? ' · ' + esc(x.note) : ''}</div>`).join('');
-  return `<div class="item">${badge(t)}<div class="body" data-a="day" data-v="${date}">${esc(t.name)}<div class="detail">${esc(times)}${C.entryMinutes(data, e) ? ' · ' + C.fmtHours(C.entryMinutes(data, e)) : ''}</div>${tasks}</div></div>`;
+  return `<div class="item">${badge(t)}<div class="body" data-a="day" data-v="${date}">${typeName(t)}<div class="detail">${[esc(times), C.entryMinutes(data, e) ? C.fmtHours(C.entryMinutes(data, e)) : ''].filter(Boolean).join(' ' + String.fromCharCode(183) + ' ')}</div>${tasks}</div></div>`;
 }
 
 function itemLine(o, { withDate = false } = {}) {
@@ -162,7 +167,7 @@ function renderToday() {
   $('#view').innerHTML = html;
 }
 
-const shiftText = (t) => `${badge(t)} ${esc(t.name)}${t.start && t.start !== t.end ? ` <span class="detail">${esc(t.start)}–${esc(t.end)}</span>` : ''}`;
+const shiftText = (t) => `${badge(t)} ${typeName(t)}${t.start && t.start !== t.end ? ` <span class="detail">${esc(t.start)}–${esc(t.end)}</span>` : ''}`;
 
 function receivedCard(r, i) {
   const plan = r.cache;
@@ -203,7 +208,7 @@ function renderCalendar() {
   $('#top').innerHTML = `<div class="row nowrap"><button data-a="month" data-v="-1" aria-label="voriger Monat">‹</button><h1 data-a="thismonth">${esc(monthName(month))}</h1><button data-a="month" data-v="1" aria-label="nächster Monat">›</button></div>
     <div class="chips">${[['dienst', 'Dienste'], ['event', 'Termine'], ['todo', 'ToDos'], ['birthday', 'Geburtstage']].map(([k, l]) => `<button class="small ${filter[k] ? 'on' : ''}" data-a="filter" data-v="${k}">${l}</button>`).join('')}
     <button class="small" data-a="view">${full ? 'Aufgeräumt' : 'Mit Text'}</button><button class="small ${paint ? 'on' : ''}" data-a="paint">🖌️ Malen</button><button class="small" data-a="undo">↶ Zurück</button></div>
-    ${paint !== null ? `<div class="palette">${data.types.map((t) => `<button data-a="pick" data-v="${t.id}" class="${paint === t.id ? 'on' : ''}" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</button>`).join('')}</div><div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
+    ${paint !== null ? `<div class="palette">${data.types.map((t) => `<button data-a="pick" data-v="${t.id}" class="${C.isVacation(t) ? 'vac ' : ''}${paint === t.id ? 'on' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`).join('')}</div><div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
   const dates = gridDates(month);
   const items = {};
   for (const o of C.itemsBetween(data, dates[0], dates[dates.length - 1])) {
@@ -213,11 +218,11 @@ function renderCalendar() {
   const max = full ? 4 : 0;
   $('#view').innerHTML = `<div class="month ${full ? 'full' : ''}">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => {
     const day = C.getDay(data, d), list = items[d] || [];
-    const shifts = filter.dienst ? day.entries.map((e) => { const t = C.typeById(data, e.type); return t ? `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>` : ''; }).join('') : '';
+    const shifts = filter.dienst ? day.entries.map((e) => { const t = C.typeById(data, e.type); return t ? shiftBox(t) : ''; }).join('') : '';
     const extra = full
       ? list.slice(0, max).map((o) => `<div class="line ${o.item.kind === 'todo' ? 'todo' : ''} ${o.done ? 'done' : ''}">${esc(o.title)}</div>`).join('') + (list.length > max ? `<div class="line">+${list.length - max}</div>` : '')
       : `<div class="dots">${list.slice(0, 8).map((o) => `<span class="dot ${o.item.kind}"></span>`).join('')}</div>`;
-    return `<div class="cell ${d.slice(0, 7) !== month ? 'out' : ''} ${d === C.today() ? 'today' : ''} ${C.parse(d).getDay() === 0 ? 'sun' : ''}" data-a="cell" data-v="${d}" role="button" tabindex="0"><div class="num">${Number(d.slice(8))}</div>${shifts}${extra}</div>`;
+    return `<div class="cell ${shifts.includes('shift vac') ? 'vacday' : ''} ${d.slice(0, 7) !== month ? 'out' : ''} ${d === C.today() ? 'today' : ''} ${C.parse(d).getDay() === 0 ? 'sun' : ''}" data-a="cell" data-v="${d}" role="button" tabindex="0"><div class="num">${Number(d.slice(8))}</div>${shifts}${extra}</div>`;
   }).join('')}</div>`;
 }
 
@@ -271,7 +276,7 @@ function renderStats() {
   const key = from + '_' + to;
   const soll = data.settings.soll?.[key.slice(0, 7)];
   $('#view').innerHTML = `${period.mode === 'zeitraum' ? `<div class="row nowrap"><input type="date" data-c="from" value="${from}"><input type="date" data-c="to" value="${to}"></div>` : ''}
-    <div class="card"><table><tr><th>Art</th><th>Anzahl</th><th>Stunden</th></tr>${s.rows.map((r) => `<tr><td>${badge(r.type)} ${esc(r.type.name)}</td><td>${r.count}</td><td>${C.fmtHours(r.minutes)}</td></tr>`).join('')}<tr><th>Gesamt</th><th>${s.count}</th><th>${C.fmtHours(s.total)}</th></tr></table></div>
+    <div class="card"><table><tr><th>Art</th><th>Anzahl</th><th>Stunden</th></tr>${s.rows.map((r) => `<tr><td>${badge(r.type)} ${typeName(r.type)}</td><td>${r.count}</td><td>${C.fmtHours(r.minutes)}</td></tr>`).join('')}<tr><th>Gesamt</th><th>${s.count}</th><th>${C.fmtHours(s.total)}</th></tr></table></div>
     <div class="card">Nachtdienste: <b>${s.nights}</b><br>Wochenendtage mit Dienst: <b>${s.weekends}</b><br>Feiertage mit Dienst: <b>${s.holidayDuty}</b></div>
     ${period.mode === 'monat' ? `<div class="card"><label class="field">Stunden laut ausgedrucktem Plan (Spalte „Ist“)<input type="number" step="0.01" inputmode="decimal" data-c="soll" value="${esc(soll ?? '')}"></label>${soll ? `<div>Abweichung: <b class="${Math.abs(s.total / 60 - soll) > 0.01 ? 'warn' : ''}">${(s.total / 60 - soll).toFixed(2).replace('.', ',')} h</b></div>` : ''}</div>` : ''}
     <button data-a="csv">Als Tabelle (CSV) speichern</button>`;
@@ -326,7 +331,7 @@ function daySheet(date) {
           <input data-c="task" data-f="note" value="${esc(x.note)}" placeholder="Notiz" class="grow">
           <label class="check"><input type="checkbox" data-c="task" data-f="alarm" ${x.alarm ? 'checked' : ''}>Wecker</label>
           <button class="small danger" data-a="deltask">✕</button></div>`).join('');
-      return `<div class="card"><div class="row nowrap">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${C.fmtHours(C.entryMinutes(data, e))}</div></span><button class="small danger" data-a="delentry" data-v="${e.id}">Entfernen</button></div>
+      return `<div class="card"><div class="row nowrap">${badge(t)}<span class="grow">${typeName(t)}<div class="detail">${C.fmtHours(C.entryMinutes(data, e))}</div></span><button class="small danger" data-a="delentry" data-v="${e.id}">Entfernen</button></div>
         ${(t.alarms || []).map((a) => `<label class="check"><input type="checkbox" data-c="alarmday" data-e="${e.id}" data-v="${a.id}" ${a.on && !(e.alarmsOff || []).includes(a.id) ? 'checked' : ''} ${a.on ? '' : 'disabled'}>⏰ ${esc(alarmText(a))}${a.note ? ' – ' + esc(a.note) : ''}</label>`).join('')}
         ${night || e.tasks?.length ? `<div>${tasks}<button class="small" data-a="addtask" data-v="${e.id}">+ Durchgang / Aufgabe</button></div>` : `<button class="small" data-a="addtask" data-v="${e.id}">+ Aufgabe</button>`}
         <div class="row nowrap"><label class="field grow">Mehrzeit (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="overtime" value="${esc(e.overtime ?? '')}"></label><label class="field grow">Früher gegangen (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="early" value="${esc(e.early ?? '')}"></label></div></div>`;
@@ -335,7 +340,7 @@ function daySheet(date) {
     return [esc(dfmt(date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })), `<div data-date="${date}">
       <div class="row nowrap"><button data-a="daystep" data-v="-1">‹ Vortag</button><span class="grow"></span><button data-a="daystep" data-v="1">Folgetag ›</button></div>
       ${entries}
-      <h2>Schicht dazu</h2><div class="palette">${data.types.map((t) => `<button data-a="addentry" data-v="${t.id}" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</button>`).join('')}</div>
+      <h2>Schicht dazu</h2><div class="palette">${data.types.map((t) => `<button data-a="addentry" data-v="${t.id}" class="${C.isVacation(t) ? 'vac' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`).join('')}</div>
       <h2>Termine &amp; ToDos</h2><div class="card">${items.map((o) => itemLine(o)).join('') || '<span class="muted">Noch nichts.</span>'}<div style="margin-top:.5rem"><button class="small primary" data-a="new" data-v="${date}">+ Neu</button></div></div>
       <h2>Erinnerungen</h2><div class="card">${reminders}<button class="small" data-a="addrem">+ Erinnerung</button></div></div>`];
   };
@@ -424,6 +429,7 @@ function typeSheet(id) {
     return [esc(t.name), `<div data-type="${t.id}">
       <label class="field">Name<input data-c="ty" data-f="name" value="${esc(t.name)}"></label>
       <div class="row nowrap"><label class="field grow">Kürzel<input data-c="ty" data-f="short" value="${esc(t.short)}"></label><label class="field">Farbe<input type="color" data-c="ty" data-f="color" value="${color(t.color)}" style="width:4rem"></label><label class="field">Schrift<input type="color" data-c="ty" data-f="textColor" value="${color(t.textColor, '#000000')}" style="width:4rem"></label></div>
+    ${C.isVacation(t) ? '<div class="muted">Urlaub wird immer mit 🌴 und Streifen angezeigt, unabhängig von der Farbe.</div>' : ''}
       <label class="field">Gruppe (bestimmt, wer es sehen darf)<select data-c="ty" data-f="group">${opts(C.GROUPS, t.group)}</select></label>
       <div class="row nowrap">${time('start', 'Beginn')}${time('end', 'Ende')}</div>
       <div class="row nowrap">${time('start2', '2. Teil von')}${time('end2', '2. Teil bis')}</div>
@@ -538,8 +544,8 @@ function viewerSheet() {
   const rows = dates.filter((d) => d.slice(0, 7) === m && (plan.days[d] || plan.items.some((i) => i.date === d)));
   return [esc(plan.owner || 'Plan'), `<div class="row nowrap"><button data-a="vmonth" data-v="-1">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1">›</button></div>
     <div class="muted">Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT'))}${viewing.offline ? ' (ohne Verbindung)' : ''}</div>
-    <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => `<div class="cell ${d.slice(0, 7) !== m ? 'out' : ''} ${d === C.today() ? 'today' : ''}"><div class="num">${Number(d.slice(8))}</div>${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>` : ''; }).join('')}</div>`).join('')}</div>
-    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${esc(t.name)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`];
+    <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => `<div class="cell ${(plan.days[d]?.entries || []).some((e) => C.isVacation(types[e.type])) ? 'vacday' : ''} ${d.slice(0, 7) !== m ? 'out' : ''} ${d === C.today() ? 'today' : ''}"><div class="num">${Number(d.slice(8))}</div>${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? shiftBox(t) : ''; }).join('')}</div>`).join('')}</div>
+    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${typeName(t)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`];
 }
 
 // ----- Import, Sicherung, Wecker -----
@@ -665,7 +671,9 @@ const actions = {
     toast(P.pinWidget() ? `Bestätige die Nachfrage. ${how}` : how);
   },
   newrecovery: async () => {
-    if (account.recovery && !confirm('Neuen Code erzeugen? Der bisherige gilt dann nicht mehr.')) return;
+    // beim Server nachfragen: der Code kann auf einem anderen Gerät erzeugt worden sein
+    const { recovery } = await S.api(account.server, '/data', { token: account.token });
+    if (recovery && !confirm('Es gibt schon einen Code. Neuen erzeugen? Der bisherige gilt dann nicht mehr.')) return;
     await makeRecovery();
   },
   openreceived: async (el) => {

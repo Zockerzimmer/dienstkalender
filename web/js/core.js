@@ -30,6 +30,9 @@ export const emptyData = () => ({
   received: [],  // erhaltene Codes
 });
 
+// Urlaub sieht überall anders aus als ein Dienst, egal welche Farbe die Schichtart hat
+export const isVacation = (t) => t?.group === 'urlaub';
+
 export const typeById = (data, id) => data.types.find((t) => t.id === id);
 
 export function getDay(data, date, create = false) {
@@ -353,7 +356,7 @@ export function widgetData(plan, title, stamp = 0, from = today(), count = 45) {
     const { shifts, items } = planDay(plan, date);
     days.push({
       d: date,
-      s: shifts.map((t) => ({ k: t.short || t.name, n: t.name, t: t.start && t.start !== t.end ? `${t.start}–${t.end}` : '', c: t.color, f: t.textColor })),
+      s: shifts.map((t) => ({ k: t.short || t.name, n: t.name, t: t.start && t.start !== t.end ? `${t.start}–${t.end}` : '', c: t.color, f: t.textColor, ...(isVacation(t) ? { v: 1 } : {}) })),
       i: items.map((x) => `${x.kind === 'birthday' ? '🎂 ' : ''}${x.time ? x.time + ' ' : ''}${x.title}`),
     });
   }

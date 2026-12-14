@@ -103,8 +103,10 @@ async function handle(request, env) {
   }
 
   if (path === '/data' && request.method === 'GET') {
+    // gibt es schon einen Wiederherstellungscode? Das soll jedes Gerät wissen.
+    const recovery = !!(await db.prepare('SELECT 1 FROM recovery WHERE user_id = ?').bind(uid).first());
     const row = await db.prepare('SELECT blob, version FROM data WHERE user_id = ?').bind(uid).first();
-    return reply(row || { blob: null, version: 0 });
+    return reply({ recovery, ...(row || { blob: null, version: 0 }) });
   }
   if (path === '/data' && request.method === 'PUT') {
     if (!isBlob(body.blob)) return fail(400, 'Ungültige Daten');

@@ -120,19 +120,30 @@ public class Widget extends AppWidgetProvider {
         r.setTextViewText(R.id.day, label);
         JSONArray shifts = day.getJSONArray("s"), items = day.getJSONArray("i");
         StringBuilder chip = new StringBuilder(), text = new StringBuilder();
+        boolean vacation = false;
         for (int i = 0; i < shifts.length(); i++) {
             JSONObject s = shifts.getJSONObject(i);
+            boolean v = s.optInt("v") == 1;
+            vacation |= v;
             if (i > 0) chip.append('+');
-            chip.append(s.optString("k"));
-            add(text, s.optString("t").isEmpty() ? s.optString("n") : s.optString("t"));
+            chip.append(v ? "\uD83C\uDF34" : s.optString("k"));
+            if (v) add(text, s.optString("n").equalsIgnoreCase("Urlaub") ? "URLAUB" : "URLAUB (" + s.optString("n") + ")");
+            else add(text, s.optString("t").isEmpty() ? s.optString("n") : s.optString("t"));
         }
         for (int i = 0; i < items.length(); i++) add(text, items.getString(i));
         r.setViewVisibility(R.id.chip, shifts.length() == 0 ? View.INVISIBLE : View.VISIBLE);
         if (shifts.length() > 0) {
             JSONObject first = shifts.getJSONObject(0);
             r.setTextViewText(R.id.chip, chip.toString());
-            r.setInt(R.id.chip, "setBackgroundColor", color(first.optString("c"), Color.LTGRAY));
-            r.setTextColor(R.id.chip, color(first.optString("f"), Color.BLACK));
+            if (!vacation) {
+                r.setInt(R.id.chip, "setBackgroundColor", color(first.optString("c"), Color.LTGRAY));
+                r.setTextColor(R.id.chip, color(first.optString("f"), Color.BLACK));
+            }
+        }
+        if (vacation) {
+            // ganze Zeile gestrichelt umrandet, damit Urlaub nicht wie ein Dienst aussieht
+            r.setInt(R.id.row, "setBackgroundResource", R.drawable.widget_vac);
+            for (int id : new int[]{R.id.day, R.id.chip, R.id.text}) r.setTextColor(id, 0xFF003D36);
         }
         r.setTextViewText(R.id.text, text.length() == 0 ? "–" : text.toString());
         return r;

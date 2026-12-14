@@ -184,6 +184,8 @@ test('Server: Passwort mit dem Wiederherstellungscode neu setzen', async (t) => 
   const again = await S.signIn(url, 'r@example.test', 'neues-passwort-1', false);
   assert.equal(again.key, after.key);
   assert.deepEqual(await S.open((await S.api(url, '/data', { token: again.token })).blob, again.key), { geheim: 'Dienstplan' });
+  // ein anderes Gerät erfährt, dass es schon einen Code gibt
+  assert.equal((await S.api(url, '/data', { token: again.token })).recovery, true);
   // derselbe Code gilt weiter
   await S.recover(url, 'r@example.test', code, 'drittes-passwort-1');
 
@@ -236,4 +238,9 @@ test('Widget: Dienste, Termine und Geburtstage, nie ToDos', () => {
   assert.equal(w.days[1].i.length, 2);
   assert.ok(w.days[1].i.includes('10:00 Zahnarzt'));
   assert.ok(!JSON.stringify(w).includes('Geheim'));
+  data.types.push({ id: 'u', name: 'Urlaub', short: 'U', group: 'urlaub', color: '#39b54a' });
+  data.days['2026-12-03'] = { entries: [{ id: 'f', type: 'u' }] };
+  const v = C.widgetData(C.ownPlan(data, '2026-12-01'), 'Mein Dienst', 0, '2026-12-01');
+  assert.equal(v.days[2].s[0].v, 1);
+  assert.equal(v.days[0].s[0].v, undefined);
 });

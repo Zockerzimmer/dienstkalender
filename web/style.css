@@ -38,6 +38,10 @@ h2 { font-size:1rem; margin:1rem 0 .3rem; }
 .cell.sun .num { color:var(--danger); }
 .shift { border-radius:.25rem; font-size:.75rem; font-weight:700; text-align:center; white-space:nowrap; overflow:hidden; line-height:1.35; }
 .full .cell { min-height:6.8rem; }
+/* Urlaub: gestreift mit Palme, damit er nie wie ein Dienst aussieht */
+.vac, .palette button.vac { background:repeating-linear-gradient(45deg,#6fe0cf 0 5px,#c9f6ee 5px 10px); color:#003d36; border:2px dashed #00796b; }
+.shift.vac { font-size:.65rem; line-height:1.2; }
+.cell.vacday { background:repeating-linear-gradient(45deg,rgba(40,190,170,.3) 0 6px,transparent 6px 12px),var(--card); }
 .line { font-size:.6rem; line-height:1.15; white-space:nowrap; overflow:hidden; }
 .line.todo::before { content:"☐ "; } .line.done { text-decoration:line-through; opacity:.55; }
 .dots { display:flex; gap:2px; margin-top:auto; flex-wrap:wrap; }
