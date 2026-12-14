@@ -1,0 +1,141 @@
+// node --test test/all.mjs   (nur erfundene Daten)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as C from '../web/js/core.js';
+import { convert, decodeDate, noteLines, cleanLine } from '../web/js/import.js';
+import * as S from '../web/js/sync.js';
+import { start } from '../server/local.mjs';
+
+const type = (id, texto, abre, a, b, dur, extra = {}) => ({ _id: id, texto, abreviatura: abre, horaInicio1: a, horaFinal1: b, tiempoTurno: dur, color: -16732433, colorTexto: -16777216, ...extra });
+const raw = () => ({
+  types: [
+    type(1, 'PN', 'PN', '19:45', '07:15', '11:30', { alarma: 1, horaAlarma: '18:10' }),
+    type(2, 'Nachtdienstguthaben', 'NG', '03:00', '05:00', '02:00'),
+    type(3, 'Arzt', 'Arzt', '08:00', '08:00', '00:00'),
+    type(4, 'GD', 'GD', '07:00', '13:00', '08:30', { turnoPartido: 1, horaInicio2: '13:30', horaFinal2: '16:15', tiempoDescanso: 15 }),
+  ],
+  days: [
+    { fecha: 0 },
+    // 2026-09-10, -10-10, -11-10 (Monat 0-basiert)
+    { fecha: 20260810, notas: '<p dir="ltr"><b>!m.:</b> Feuerl&#246;scher kontrollieren</p>' },
+    { fecha: 20260910, notas: '<p dir="ltr"><b>!mtl.:</b> Feuerl&#246;scher Kontrolle<br>\n+Quartal drucken<br>\n+<br>\n<b>&#128144;Geb. Erika Muster</b></p>' },
+    { fecha: 20261010, turno1: 1, turno2: 2, notas: '<p>!mtl: Feuerl&#246;scher Kontrolle<br>+<br>Zahnarzt 9 Uhr</p>', notificacion: 1, hora: '12:00' },
+    { fecha: 20261114, turno1: 4, turno2: 3, alarma1: 0, salidaAnticipadaT1: 30, notas: '<p>!j.: Versicherung<br>+<br>!v.j.: Abrechnung</p>' },
+    { fecha: 20251114, notas: '<p>!j.: Versicherung</p>' },
+  ],
+});
+const NOW = '2026-12-01';
+
+test('Datum aus Sicherung: Monat beginnt bei 0', () => {
+  assert.equal(decodeDate(20261108), '2026-12-08');
+  assert.equal(decodeDate(20260931), '2026-10-31');
+  assert.equal(decodeDate(0), null);
+  assert.equal(decodeDate(20260131), null);
+});
+
+test('Notizen: nur erlaubte Formatierung bleibt', () => {
+  assert.equal(cleanLine('<img src=x onerror=alert(1)><b onclick="x">fett</b> <script>a</script>'), '<b>fett</b> a');
+  assert.deepEqual(noteLines('<p dir="ltr"><b>A<br>\nB</b></p>'), ['<b>A</b>', '<b>B</b>']);
+});
+
+test('Import: Serien, Geburtstag, Einzeltermin, Zusatzstunden', () => {
+  const { data, report } = convert(raw(), NOW);
+  const items = Object.values(data.items);
+  const rent = items.filter((i) => /Feuerl/.test(i.title));
+  assert.equal(rent.length, 1, 'eine Serie statt drei Kopien');
+  assert.equal(rent[0].repeat, 'monthly');
+  assert.equal(rent[0].dom, 10);
+  assert.equal(items.find((i) => i.kind === 'birthday').repeat, 'yearly');
+  assert.equal(items.find((i) => /Versicherung/.test(i.title)).repeat, 'yearly');
+  assert.equal(items.find((i) => /Abrechnung/.test(i.title)).repeat, 'quarterly');
+  const dentist = items.find((i) => /Zahnarzt/.test(i.title));
+  assert.equal(dentist.repeat, 'none');
+  assert.equal(dentist.private, true);
+  assert.equal(C.overdueTodos(data, NOW).length, 0, 'Vergangenes gilt als erledigt');
+  assert.deepEqual(data.types[0].extras, ['sh2']);
+  assert.equal(data.days['2026-11-10'].reminders.length, 0, 'vergangene Erinnerung bleibt weg');
+  const day = data.days['2026-12-14'];
+  assert.equal(C.entryMinutes(data, day.entries[0]), 8 * 60);
+  assert.equal(report.skipped.length, 1);
+  // Serie läuft nach dem letzten übernommenen Termin weiter
+  const next = C.itemsBetween(data, '2026-12-01', '2026-12-31').filter((o) => /Feuerl/.test(o.title));
+  assert.deepEqual(next.map((o) => o.date), ['2026-12-10']);
+  assert.equal(C.statistics(data, '2026-11-01', '2026-11-30').total, 11.5 * 60 + 120);
+});
+
+test('Überfälliges umplanen lässt die Serie unverändert', () => {
+  const data = C.emptyData();
+  data.items.a = { id: 'a', kind: 'todo', title: 'x', date: '2026-10-05', repeat: 'monthly', dom: 5 };
+  const over = C.overdueTodos(data, '2026-11-20');
+  assert.deepEqual(over.map((o) => o.date), ['2026-10-05', '2026-11-05']);
+  C.reschedule(over[0], '2026-11-25');
+  assert.deepEqual(C.itemsBetween(data, '2026-11-01', '2026-12-31').map((o) => o.date), ['2026-11-05', '2026-11-25', '2026-12-05']);
+  C.setDone(C.overdueTodos(data, '2026-11-20')[0], true);
+  assert.equal(C.overdueTodos(data, '2026-11-20').length, 0);
+});
+
+test('n-ter Wochentag und Monatsende', () => {
+  const data = C.emptyData();
+  data.items.a = { id: 'a', kind: 'todo', title: 'Flohmarkt', date: '2026-10-03', repeat: 'monthly', weekday: { day: 6, nth: 1 } };
+  data.items.b = { id: 'b', kind: 'todo', title: 'Ende', date: '2026-01-31', repeat: 'monthly', dom: 31 };
+  assert.deepEqual(C.itemsBetween(data, '2026-11-01', '2026-12-31').filter((o) => o.title === 'Flohmarkt').map((o) => o.date), ['2026-11-07', '2026-12-05']);
+  assert.ok(C.itemsBetween(data, '2026-02-01', '2026-02-28').some((o) => o.date === '2026-02-28'));
+});
+
+test('Wecker: Pausen, Dienstende nach Mitternacht, Vortag', () => {
+  const t = { start: '19:45', end: '07:15', breaks: [{ from: '01:00', to: '01:30' }] };
+  const hm = (ms) => { const d = new Date(ms); return `${C.iso(d)} ${C.pad(d.getHours())}:${C.pad(d.getMinutes())}`; };
+  assert.equal(hm(C.alarmTimes(t, { anchor: 'breakStart', offset: -5 }, '2026-12-14')[0]), '2026-12-15 00:55');
+  assert.equal(hm(C.alarmTimes(t, { anchor: 'end', offset: 10 }, '2026-12-14')[0]), '2026-12-15 07:25');
+  assert.equal(hm(C.alarmTimes(t, { anchor: 'fixed', time: '18:00', dayBefore: true }, '2026-12-14')[0]), '2026-12-13 18:00');
+  const split = { start: '07:00', end: '13:00', start2: '13:30', end2: '16:15', breaks: [] };
+  assert.equal(hm(C.alarmTimes(split, { anchor: 'breakEnd', offset: -5 }, '2026-12-14')[0]), '2026-12-14 13:25');
+});
+
+test('Freigabe enthält nichts Privates', () => {
+  const { data } = convert(raw(), NOW);
+  data.items.w = { id: 'w', kind: 'event', title: 'Stationsfest', detail: 'intern', date: '2026-12-20', repeat: 'none', work: true, private: false };
+  const share = C.buildShare(data, { name: 'x', groups: C.DEFAULT_SHARE_GROUPS, times: true, workEvents: true }, NOW);
+  const text = JSON.stringify(share);
+  for (const secret of ['Feuerl', 'Zahnarzt', 'Erika', 'Versicherung', 'Arzt', 'intern', '18:10']) assert.ok(!text.includes(secret), secret);
+  assert.ok(text.includes('Stationsfest') && text.includes('"GD"'));
+  const none = C.buildShare(data, { name: 'x', groups: [] }, NOW);
+  assert.deepEqual(none.days, {});
+  assert.deepEqual(none.items, []);
+});
+
+test('Server: Konto, verschlüsselte Daten, Code, Sperren', async (t) => {
+  const server = start(8799);
+  t.after(() => server.close());
+  await new Promise((r) => server.once('listening', r));
+  const url = 'http://localhost:8799';
+  const owner = await S.signIn(url, 'a@example.test', 'ein-langes-passwort', true);
+  await assert.rejects(S.signIn(url, 'a@example.test', 'falsches-passwort', false), /falsch/);
+  await assert.rejects(S.signIn(url, 'A@example.test', 'ein-langes-passwort', true), /schon ein Konto/);
+
+  const blob = await S.seal({ geheim: 'Arzt' }, owner.key);
+  assert.ok(!blob.includes('Arzt'));
+  assert.equal((await S.api(url, '/data', { method: 'PUT', token: owner.token, body: { base: 0, blob } })).version, 1);
+  await assert.rejects(S.api(url, '/data', { method: 'PUT', token: owner.token, body: { base: 0, blob } }), /neuerer Stand/);
+  await assert.rejects(S.api(url, '/data'), /anmelden/);
+
+  const share = S.newShareSecret();
+  const code = S.codeOf(url, share);
+  await S.api(url, '/share/' + share.id, { method: 'PUT', token: owner.token, body: { blob: await S.seal({ ok: 1 }, share.key) } });
+  const parsed = S.parseCode('Hier: ' + code);
+  assert.deepEqual(await S.open((await S.api(parsed.server, '/share/' + parsed.id)).blob, parsed.key), { ok: 1 });
+
+  const other = await S.signIn(url, 'b@example.test', 'noch-ein-passwort', true);
+  await assert.rejects(S.api(url, '/share/' + share.id, { method: 'DELETE', token: other.token }), /Nicht erlaubt/);
+  await assert.rejects(S.api(url, '/share/' + share.id, { method: 'PUT', token: other.token, body: { blob } }), /Nicht erlaubt/);
+  assert.equal((await S.api(url, '/data', { token: other.token })).blob, null);
+  await S.api(url, '/share/' + share.id, { method: 'DELETE', token: owner.token });
+  await assert.rejects(S.api(url, '/share/' + share.id), /nicht/);
+});
+
+test('Server: neue Konten nur mit Einladungswort', async () => {
+  const { default: worker } = await import('../server/worker.js');
+  const register = (invite) => worker.fetch(new Request('http://x/api/register', { method: 'POST', body: JSON.stringify({ email: 'c@example.test', auth: 'x'.repeat(43), invite }) }), { INVITE: 'Testwort' });
+  assert.equal((await register('falsch')).status, 403);
+  assert.equal((await register(undefined)).status, 403);
+});

@@ -1,0 +1,48 @@
+// Brücke zum Gerät: in der Android-App über window.Android, im Browser mit Ersatz.
+const A = window.Android;
+export const isAndroid = !!A;
+
+export const load = () => { const s = A ? A.load() : localStorage.getItem('dienstkalender'); return s ? JSON.parse(s) : null; };
+export function save(data) {
+  const s = JSON.stringify(data);
+  if (A) A.save(s); else localStorage.setItem('dienstkalender', s);
+}
+export const setAlarms = (list) => A?.setAlarms(JSON.stringify(list));
+export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
+export const openSetting = (which) => A?.openSetting(which);
+export const testAlarm = () => A?.testAlarm();
+export const appVersion = () => A?.version?.() || 0;
+export const openUrl = (url) => A?.openUrl(url);
+
+export function pickBackup(queries) {
+  return new Promise((resolve, reject) => {
+    if (!A) return reject(new Error('Die Übernahme aus Shifter geht nur in der Android-App.'));
+    window.onBackup = (json, error) => (error ? reject(new Error(error)) : resolve(JSON.parse(json)));
+    A.pickBackup(JSON.stringify(queries));
+  });
+}
+
+export async function shareText(text) {
+  if (A) return A.shareText(text);
+  if (navigator.share) return navigator.share({ text });
+  await navigator.clipboard.writeText(text);
+}
+
+export function saveFile(name, content, mime = 'application/json') {
+  if (A) return A.saveFile(name, mime, content);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+export function pickFile(accept) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.onchange = () => resolve(input.files[0] || null);
+    input.click();
+  });
+}

@@ -1,0 +1,305 @@
+package at.dienstkalender.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.content.ClipData;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.util.AtomicFile;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class MainActivity extends Activity {
+    private static final String HOST = "appassets.androidplatform.net";
+    private static final int PICK_BACKUP = 1, SAVE_FILE = 2, CHOOSE_FILE = 3;
+
+    private WebView web;
+    private String backupQueries, pendingContent;
+    private ValueCallback<Uri[]> fileCallback;
+    private Uri photo;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Alarms.channels(this);
+        web = new WebView(this);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(web);
+        // Platz für Status-, Navigationsleiste und Tastatur lassen
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        web.addJavascriptInterface(new Bridge(), "Android");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                return HOST.equals(u.getHost()) ? asset(u.getPath()) : null;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // Nur die eigene Oberfläche darf die Brücke benutzen
+                return !HOST.equals(request.getUrl().getHost());
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                photo = null;
+                String[] accept = params.getAcceptTypes();
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                if (accept.length > 0 && accept[0].startsWith("image/")) {
+                    pick.setType("image/*");
+                    // Zusätzlich direkt fotografieren; das Bild landet in der Galerie
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, "Dienstplan_" + System.currentTimeMillis() + ".jpg");
+                    values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        photo = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    }
+                }
+                Intent chooser = Intent.createChooser(pick, "Foto");
+                if (photo != null) {
+                    Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, photo)
+                            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    camera.setClipData(ClipData.newRawUri("", photo));
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
+                }
+                startActivityForResult(chooser, CHOOSE_FILE);
+                return true;
+            }
+        });
+        web.loadUrl("https://" + HOST + "/index.html");
+
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+    }
+
+    private WebResourceResponse asset(String path) {
+        String name = path.substring(1);
+        String mime = name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html";
+        try {
+            return new WebResourceResponse(mime, "UTF-8", getAssets().open(name));
+        } catch (Exception e) {
+            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", null, new ByteArrayInputStream(new byte[0]));
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        web.evaluateJavascript("window.onAndroidBack ? window.onAndroidBack() : false", handled -> {
+            if (!"true".equals(handled)) finish();
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (request == CHOOSE_FILE && fileCallback != null) {
+            // Die Kamera liefert keine Adresse zurück, das Bild liegt in "photo"
+            if (uri == null && result == RESULT_OK) uri = photo;
+            if (photo != null && !photo.equals(uri)) getContentResolver().delete(photo, null, null);
+            photo = null;
+            fileCallback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+            fileCallback = null;
+        } else if (request == PICK_BACKUP) {
+            if (uri == null) backup(null, "Keine Datei gewählt.");
+            else {
+                Uri chosen = uri;
+                new Thread(() -> readBackup(chosen)).start();
+            }
+        } else if (request == SAVE_FILE && uri != null && pendingContent != null) {
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                out.write(pendingContent.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                android.widget.Toast.makeText(this, "Speichern fehlgeschlagen", android.widget.Toast.LENGTH_LONG).show();
+            }
+            pendingContent = null;
+        }
+    }
+
+    private void backup(String json, String error) {
+        runOnUiThread(() -> web.evaluateJavascript("window.onBackup && window.onBackup("
+                + (json == null ? "null" : JSONObject.quote(json)) + "," + (error == null ? "null" : JSONObject.quote(error)) + ")", null));
+    }
+
+    private void readBackup(Uri uri) {
+        File copy = new File(getCacheDir(), "import.db");
+        try {
+            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(copy)) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+            JSONObject queries = new JSONObject(backupQueries), result = new JSONObject();
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(copy.getPath(), null,
+                    SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS)) {
+                for (java.util.Iterator<String> it = queries.keys(); it.hasNext(); ) {
+                    String name = it.next();
+                    result.put(name, rows(db, queries.getString(name)));
+                }
+            }
+            backup(result.toString(), null);
+        } catch (Exception e) {
+            backup(null, "Das ist keine lesbare Shifter-Sicherung.");
+        } finally {
+            SQLiteDatabase.deleteDatabase(copy);
+        }
+    }
+
+    private static JSONArray rows(SQLiteDatabase db, String sql) throws Exception {
+        JSONArray out = new JSONArray();
+        try (Cursor c = db.rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                JSONObject row = new JSONObject();
+                for (int i = 0; i < c.getColumnCount(); i++) {
+                    switch (c.getType(i)) {
+                        case Cursor.FIELD_TYPE_INTEGER: row.put(c.getColumnName(i), c.getLong(i)); break;
+                        case Cursor.FIELD_TYPE_FLOAT: row.put(c.getColumnName(i), c.getDouble(i)); break;
+                        case Cursor.FIELD_TYPE_STRING: row.put(c.getColumnName(i), c.getString(i)); break;
+                        default: row.put(c.getColumnName(i), JSONObject.NULL);
+                    }
+                }
+                out.put(row);
+            }
+        }
+        return out;
+    }
+
+    /** Funktionen, die die Oberfläche als window.Android aufruft. */
+    private class Bridge {
+        private final AtomicFile store = new AtomicFile(new File(getFilesDir(), "data.json"));
+
+        @JavascriptInterface
+        public synchronized String load() {
+            try {
+                return new String(store.readFully(), StandardCharsets.UTF_8);
+            } catch (java.io.FileNotFoundException e) {
+                return "";
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized void save(String json) throws Exception {
+            FileOutputStream out = store.startWrite();
+            try {
+                out.write(json.getBytes(StandardCharsets.UTF_8));
+                store.finishWrite(out);
+            } catch (Exception e) {
+                store.failWrite(out);
+                throw e;
+            }
+        }
+
+        @JavascriptInterface
+        public void setAlarms(String json) {
+            Alarms.replace(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public int version() throws Exception {
+            return (int) getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        }
+
+        @JavascriptInterface
+        public void openUrl(String url) {
+            // nur Downloads von GitHub im Browser öffnen
+            if (url.startsWith("https://github.com/")) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        }
+
+        @JavascriptInterface
+        public void testAlarm() throws Exception {
+            Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("kind", "alarm")
+                    .put("at", System.currentTimeMillis() + 60_000).put("title", "Testwecker").put("note", "So sieht die Notiz zum Wecker aus."));
+        }
+
+        @JavascriptInterface
+        public String alarmStatus() throws Exception {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            return new JSONObject()
+                    .put("notifications", nm.areNotificationsEnabled())
+                    .put("exact", Build.VERSION.SDK_INT < 31 || getSystemService(AlarmManager.class).canScheduleExactAlarms())
+                    .put("fullScreen", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())
+                    .put("battery", getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
+                    .toString();
+        }
+
+        @JavascriptInterface
+        public void openSetting(String which) {
+            Uri pkg = Uri.parse("package:" + getPackageName());
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg);
+            if ("notifications".equals(which)) i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            else if ("exact".equals(which) && Build.VERSION.SDK_INT >= 31) i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg);
+            else if ("fullscreen".equals(which) && Build.VERSION.SDK_INT >= 34) i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg);
+            else if ("battery".equals(which)) i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            try {
+                startActivity(i);
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg));
+            }
+        }
+
+        @JavascriptInterface
+        public void pickBackup(String queries) {
+            backupQueries = queries;
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_BACKUP);
+        }
+
+        @JavascriptInterface
+        public void shareText(String text) {
+            startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Senden"));
+        }
+
+        @JavascriptInterface
+        public void saveFile(String name, String mime, String content) {
+            pendingContent = content;
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name), SAVE_FILE);
+        }
+    }
+}

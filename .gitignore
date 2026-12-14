@@ -1,0 +1,8 @@
+android/keys/
+android/build/
+*.apk
+*.apk.idsig
+.wrangler/
+node_modules/
+*.Shifter
+*.db

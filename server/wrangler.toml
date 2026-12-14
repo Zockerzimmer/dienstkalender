@@ -1,0 +1,9 @@
+# Nur nötig, wenn der Server per Kommandozeile (wrangler) statt im Browser eingerichtet wird.
+name = "dienstkalender"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dienstkalender"
+database_id = "313ad868-72da-4396-9545-e7b08f9ed612"

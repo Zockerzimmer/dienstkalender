@@ -1,0 +1,714 @@
+import * as C from './core.js';
+import * as P from './platform.js';
+import * as S from './sync.js';
+import * as X from './scan.js';
+import { scanSheet, scanActions, scanChanges, setupScan } from './scanui.js';
+import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
+
+// ---------- Zustand ----------
+let data = P.load() || C.emptyData();
+let account = JSON.parse(localStorage.getItem('dk-account') || 'null');
+let tab = 'heute';
+let month = C.today().slice(0, 7);
+let paint = null;                     // Schichtart im Malmodus
+let filter = { dienst: true, event: true, todo: true, birthday: true };
+let todoView = 'faellig', search = '';
+let period = { mode: 'monat', from: '', to: '' };
+let viewing = null;                   // geöffnete fremde Freigabe
+let pendingAlarm = 0, pendingSync = 0;
+const undoStack = [];
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const rich = (html) => String(html || '').split('<br>').map(cleanLine).join('<br>');
+const color = (c, fallback = '#888888') => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : fallback);
+const dfmt = (d, opt = { weekday: 'short', day: 'numeric', month: 'numeric' }) => C.parse(d).toLocaleDateString('de-AT', opt);
+const monthName = (m) => C.parse(m + '-01').toLocaleDateString('de-AT', { month: 'long', year: 'numeric' });
+const badge = (t) => `<span class="badge" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</span>`;
+const opts = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel) ? 'selected' : ''}>${esc(v)}</option>`).join('');
+
+// ---------- Speichern ----------
+function change(fn) {
+  undoStack.push(JSON.stringify(data));
+  if (undoStack.length > 20) undoStack.shift();
+  fn();
+  persist();
+}
+function persist() {
+  data.updated = Date.now();
+  try { P.save(data); } catch { toast('Speichern fehlgeschlagen!'); }
+  clearTimeout(pendingAlarm);
+  pendingAlarm = setTimeout(() => P.setAlarms(C.upcomingAlarms(data)), 300);
+  clearTimeout(pendingSync);
+  if (account) pendingSync = setTimeout(() => sync().catch((e) => console.warn(e)), 2500);
+}
+function undo() {
+  const last = undoStack.pop();
+  if (!last) return toast('Nichts rückgängig zu machen.');
+  data = JSON.parse(last);
+  persist();
+  render();
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 4000);
+}
+
+// ---------- Konto und Freigaben ----------
+const saveAccount = () => localStorage.setItem('dk-account', JSON.stringify(account));
+
+async function sync() {
+  if (!account) return;
+  const remote = await S.api(account.server, '/data', { token: account.token });
+  if (remote.blob && remote.version !== account.version) {
+    data = C.merge(data, await S.open(remote.blob, account.key));
+    P.save(data);
+    P.setAlarms(C.upcomingAlarms(data));
+    render();
+  }
+  const res = await S.api(account.server, '/data', { method: 'PUT', token: account.token, body: { base: remote.version, blob: await S.seal(data, account.key) } });
+  account.version = res.version;
+  account.synced = Date.now();
+  saveAccount();
+  for (const share of data.shares) await publishShare(share);
+}
+
+async function publishShare(share) {
+  const blob = await S.seal(C.buildShare(data, share), share.key);
+  await S.api(account.server, '/share/' + share.id, { method: 'PUT', token: account.token, body: { blob } });
+}
+
+async function fetchReceived(r) {
+  const code = S.parseCode(r.code);
+  const res = await S.api(code.server, '/share/' + code.id);
+  r.cache = await S.open(res.blob, code.key);
+  r.fetched = Date.now();
+  P.save(data);
+  return r.cache;
+}
+
+// ---------- Ansichten ----------
+function render() {
+  const tabs = [['heute', '🏠', 'Heute'], ['kalender', '📅', 'Kalender'], ['todos', '☑️', 'ToDos'], ['auswertung', '📊', 'Auswertung'], ['mehr', '⚙️', 'Mehr']];
+  $('#tabs').innerHTML = tabs.map(([k, i, l]) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><span>${i}</span>${l}</button>`).join('');
+  document.documentElement.style.setProperty('--fs', data.settings.fontScale || 1);
+  $('#top').innerHTML = '';
+  ({ heute: renderToday, kalender: renderCalendar, todos: renderTodos, auswertung: renderStats, mehr: renderMore })[tab]();
+}
+
+function entryLine(date, e) {
+  const t = C.typeById(data, e.type);
+  if (!t) return '';
+  const times = t.start && t.start !== t.end ? `${t.start}–${t.end}${t.start2 ? ` / ${t.start2}–${t.end2}` : ''}` : '';
+  const tasks = (e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)}${x.count ? ` · ${esc(x.count)}×` : ''}${x.note ? ' · ' + esc(x.note) : ''}</div>`).join('');
+  return `<div class="item">${badge(t)}<div class="body" data-a="day" data-v="${date}">${esc(t.name)}<div class="detail">${esc(times)}${C.entryMinutes(data, e) ? ' · ' + C.fmtHours(C.entryMinutes(data, e)) : ''}</div>${tasks}</div></div>`;
+}
+
+function itemLine(o, { withDate = false } = {}) {
+  const icon = { todo: '', event: '📌', birthday: '🎂', memorial: '🪦' }[o.item.kind];
+  const ref = `data-id="${o.item.id}" data-k="${o.key}"`;
+  return `<div class="item">${o.item.kind === 'todo' ? `<input type="checkbox" data-c="done" ${ref} ${o.done ? 'checked' : ''} aria-label="erledigt">` : `<span>${icon}</span>`}
+    <div class="body" data-a="item" ${ref}><span class="${o.done ? 'line done' : ''}" style="font-size:1rem;white-space:normal">${esc(o.title)}</span>
+    <div class="detail">${esc([withDate ? dfmt(o.date, { weekday: 'short', day: 'numeric', month: 'numeric', year: '2-digit' }) : '', o.item.time, o.item.repeat !== 'none' ? '↻ ' + C.REPEAT[o.item.repeat] : '', o.item.kind === 'event' && o.item.work ? 'Arbeit' : ''].filter(Boolean).join(' · '))}</div></div></div>`;
+}
+
+function renderToday() {
+  const now = C.today();
+  $('#top').innerHTML = `<h1>${esc(dfmt(now, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1>`;
+  const overdue = C.overdueTodos(data);
+  const alarm = C.upcomingAlarms(data, Date.now(), 14).find((a) => a.kind === 'alarm');
+  let html = '';
+  if (update) html += `<div class="card">Es gibt eine neue Version der App.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="getupdate">Herunterladen</button></div></div>`;
+  if (!data.types.length) html += `<div class="card">Willkommen! Unter <b>Mehr → Aus Shifter übernehmen</b> holst du deine bisherigen Daten.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="import">Aus Shifter übernehmen</button><button data-a="starter">Leer beginnen</button></div></div>`;
+  if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div></div>`;
+  for (const [d, label] of [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']]) {
+    const day = C.getDay(data, d);
+    const items = C.itemsBetween(data, d, d);
+    html += `<h2>${label}</h2><div class="card">${day.entries.map((e) => entryLine(d, e)).join('')}${items.map((o) => itemLine(o)).join('') || (day.entries.length ? '' : '<span class="muted">Nichts eingetragen.</span>')}
+      <div class="row" style="margin-top:.5rem"><button class="small" data-a="day" data-v="${d}">Tag öffnen</button></div></div>`;
+  }
+  if (overdue.length) html += `<h2 class="warn">Überfällig (${overdue.length})</h2><div class="card">${overdue.slice(0, 5).map((o) => itemLine(o, { withDate: true })).join('')}<button class="small" data-a="overdue">Alle ansehen und umplanen</button></div>`;
+  $('#view').innerHTML = html;
+}
+
+function gridDates(m) {
+  const first = m + '-01';
+  const start = C.addDays(first, -((C.parse(first).getDay() + 6) % 7));
+  const out = [];
+  for (let i = 0; i < 42; i++) out.push(C.addDays(start, i));
+  return out[35].slice(0, 7) === m ? out : out.slice(0, 35);
+}
+
+function renderCalendar() {
+  const full = data.settings.view === 'voll';
+  $('#top').innerHTML = `<div class="row nowrap"><button data-a="month" data-v="-1" aria-label="voriger Monat">‹</button><h1 data-a="thismonth">${esc(monthName(month))}</h1><button data-a="month" data-v="1" aria-label="nächster Monat">›</button></div>
+    <div class="chips">${[['dienst', 'Dienste'], ['event', 'Termine'], ['todo', 'ToDos'], ['birthday', 'Geburtstage']].map(([k, l]) => `<button class="small ${filter[k] ? 'on' : ''}" data-a="filter" data-v="${k}">${l}</button>`).join('')}
+    <button class="small" data-a="view">${full ? 'Aufgeräumt' : 'Mit Text'}</button><button class="small ${paint ? 'on' : ''}" data-a="paint">🖌️ Malen</button><button class="small" data-a="undo">↶ Zurück</button></div>
+    ${paint !== null ? `<div class="palette">${data.types.map((t) => `<button data-a="pick" data-v="${t.id}" class="${paint === t.id ? 'on' : ''}" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</button>`).join('')}</div><div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
+  const dates = gridDates(month);
+  const items = {};
+  for (const o of C.itemsBetween(data, dates[0], dates[dates.length - 1])) {
+    const kind = o.item.kind === 'memorial' ? 'birthday' : o.item.kind;
+    if (filter[kind]) (items[o.date] ||= []).push(o);
+  }
+  const max = full ? 4 : 0;
+  $('#view').innerHTML = `<div class="month ${full ? 'full' : ''}">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => {
+    const day = C.getDay(data, d), list = items[d] || [];
+    const shifts = filter.dienst ? day.entries.map((e) => { const t = C.typeById(data, e.type); return t ? `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>` : ''; }).join('') : '';
+    const extra = full
+      ? list.slice(0, max).map((o) => `<div class="line ${o.item.kind === 'todo' ? 'todo' : ''} ${o.done ? 'done' : ''}">${esc(o.title)}</div>`).join('') + (list.length > max ? `<div class="line">+${list.length - max}</div>` : '')
+      : `<div class="dots">${list.slice(0, 8).map((o) => `<span class="dot ${o.item.kind}"></span>`).join('')}</div>`;
+    return `<div class="cell ${d.slice(0, 7) !== month ? 'out' : ''} ${d === C.today() ? 'today' : ''} ${C.parse(d).getDay() === 0 ? 'sun' : ''}" data-a="cell" data-v="${d}" role="button" tabindex="0"><div class="num">${Number(d.slice(8))}</div>${shifts}${extra}</div>`;
+  }).join('')}</div>`;
+}
+
+function renderTodos() {
+  const now = C.today();
+  $('#top').innerHTML = `<div class="row nowrap"><h1>ToDos &amp; Termine</h1><button class="primary" data-a="new" data-v="${now}">+ Neu</button></div>
+    <div class="chips">${[['faellig', 'Offene ToDos'], ['erledigt', 'Erledigt'], ['event', 'Termine'], ['birthday', 'Geburtstage']].map(([k, l]) => `<button class="small ${todoView === k ? 'on' : ''}" data-a="todoview" data-v="${k}">${l}</button>`).join('')}</div>
+    <input type="search" id="search" placeholder="Suchen …" value="${esc(search)}">`;
+  drawTodoList();
+}
+
+function drawTodoList() {
+  const now = C.today();
+  const q = search.trim().toLowerCase();
+  const match = (o) => !q || (o.title + ' ' + plain(o.detail)).toLowerCase().includes(q);
+  const section = (title, list, cls = '') => (list.length ? `<h2 class="${cls}">${title} (${list.length})</h2><div class="card">${list.slice(0, 80).map((o) => itemLine(o, { withDate: true })).join('')}</div>` : '');
+  let html = '';
+  if (todoView === 'faellig') {
+    const over = C.overdueTodos(data).filter(match);
+    const coming = C.itemsBetween(data, now, C.addDays(now, 62)).filter((o) => o.item.kind === 'todo' && !o.done && match(o));
+    if (over.length) {
+      html += `<div class="card"><b class="warn">${over.length} überfällig – alle verschieben auf:</b><div class="row" style="margin-top:.5rem">
+        <button class="small" data-a="moveall" data-v="today">Heute</button><button class="small" data-a="moveall" data-v="tomorrow">Morgen</button><button class="small" data-a="moveall" data-v="free">Nächsten freien Tag</button><input type="date" data-c="moveall" style="width:auto" aria-label="Datum wählen"></div></div>`;
+      html += section('Überfällig', over, 'warn');
+    }
+    html += section('Heute', coming.filter((o) => o.date === now)) + section('Demnächst', coming.filter((o) => o.date > now));
+  } else if (todoView === 'erledigt') {
+    html += section('Erledigt', C.itemsBetween(data, C.addDays(now, -62), C.addDays(now, 62)).filter((o) => o.item.kind === 'todo' && o.done && match(o)).reverse());
+  } else {
+    const kinds = todoView === 'event' ? ['event'] : ['birthday', 'memorial'];
+    const list = C.itemsBetween(data, now, C.addDays(now, 366)).filter((o) => kinds.includes(o.item.kind) && match(o));
+    html += section('Nächste 12 Monate', list);
+    if (q && todoView === 'event') html += section('Früher', C.itemsBetween(data, '2000-01-01', C.addDays(now, -1)).filter((o) => o.item.kind === 'event' && match(o)).reverse());
+  }
+  $('#view').innerHTML = html || '<div class="card muted">Nichts gefunden.</div>';
+}
+
+function periodRange() {
+  if (period.mode === 'jahr') return [month.slice(0, 4) + '-01-01', month.slice(0, 4) + '-12-31'];
+  if (period.mode === 'zeitraum' && period.from && period.to) return [period.from, period.to];
+  const last = C.iso(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0, 12));
+  return [month + '-01', last];
+}
+
+function renderStats() {
+  const [from, to] = periodRange();
+  const s = C.statistics(data, from, to);
+  const label = period.mode === 'jahr' ? month.slice(0, 4) : period.mode === 'monat' ? monthName(month) : 'Zeitraum';
+  $('#top').innerHTML = `<div class="row nowrap"><button data-a="statstep" data-v="-1">‹</button><h1>${esc(label)}</h1><button data-a="statstep" data-v="1">›</button></div>
+    <div class="chips">${[['monat', 'Monat'], ['jahr', 'Jahr'], ['zeitraum', 'Zeitraum']].map(([k, l]) => `<button class="small ${period.mode === k ? 'on' : ''}" data-a="period" data-v="${k}">${l}</button>`).join('')}</div>`;
+  const key = from + '_' + to;
+  const soll = data.settings.soll?.[key.slice(0, 7)];
+  $('#view').innerHTML = `${period.mode === 'zeitraum' ? `<div class="row nowrap"><input type="date" data-c="from" value="${from}"><input type="date" data-c="to" value="${to}"></div>` : ''}
+    <div class="card"><table><tr><th>Art</th><th>Anzahl</th><th>Stunden</th></tr>${s.rows.map((r) => `<tr><td>${badge(r.type)} ${esc(r.type.name)}</td><td>${r.count}</td><td>${C.fmtHours(r.minutes)}</td></tr>`).join('')}<tr><th>Gesamt</th><th>${s.count}</th><th>${C.fmtHours(s.total)}</th></tr></table></div>
+    <div class="card">Nachtdienste: <b>${s.nights}</b><br>Wochenendtage mit Dienst: <b>${s.weekends}</b><br>Feiertage mit Dienst: <b>${s.holidayDuty}</b></div>
+    ${period.mode === 'monat' ? `<div class="card"><label class="field">Stunden laut ausgedrucktem Plan (Spalte „Ist“)<input type="number" step="0.01" inputmode="decimal" data-c="soll" value="${esc(soll ?? '')}"></label>${soll ? `<div>Abweichung: <b class="${Math.abs(s.total / 60 - soll) > 0.01 ? 'warn' : ''}">${(s.total / 60 - soll).toFixed(2).replace('.', ',')} h</b></div>` : ''}</div>` : ''}
+    <button data-a="csv">Als Tabelle (CSV) speichern</button>`;
+}
+
+function renderMore() {
+  $('#top').innerHTML = '<h1>Mehr</h1>';
+  const card = (a, title, sub) => `<div class="card" data-a="${a}" role="button" tabindex="0"><b>${title}</b><div class="muted">${sub}</div></div>`;
+  $('#view').innerHTML = card('types', 'Schichtarten & Wecker', `${data.types.length} Arten: Zeiten, Pausen, Wecker, Farben`)
+    + card('labels', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', ')))
+    + card('scan', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen (Testversion)')
+    + card('sharing', 'Konto & Teilen', account ? `Angemeldet als ${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, Sicherung online, Codes vergeben')
+    + card('received', 'Pläne von anderen', `${data.received.length} erhaltene Codes`)
+    + (P.isAndroid ? card('alarmsetup', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi') : '')
+    + card('import', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen')
+    + card('backup', 'Sicherung als Datei', 'Speichern oder wiederherstellen')
+    + `<div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`;
+}
+
+// ---------- Blatt (Unterseiten) ----------
+let sheetStack = [];
+function openSheet(fn, push = true) {
+  if (push) sheetStack.push(fn);
+  const el = $('#sheet');
+  el.hidden = false;
+  const [title, html] = fn();
+  el.innerHTML = `<div class="row nowrap"><button data-a="back">‹ Zurück</button><h2 class="grow" style="margin:0">${title}</h2></div>${html}`;
+}
+const redraw = () => { const y = $('#sheet').scrollTop; openSheet(sheetStack[sheetStack.length - 1], false); $('#sheet').scrollTop = y; };
+function closeSheet() {
+  sheetStack.pop();
+  if (sheetStack.length) return redraw();
+  $('#sheet').hidden = true;
+  render();
+}
+
+function daySheet(date) {
+  return () => {
+    const day = C.getDay(data, date);
+    const items = C.itemsBetween(data, date, date);
+    const entries = day.entries.map((e) => {
+      const t = C.typeById(data, e.type);
+      if (!t) return '';
+      const night = t.start && C.minutes(t.end) <= C.minutes(t.start);
+      const tasks = (e.tasks || []).map((x) => `<div class="row" data-task="${x.id}" data-e="${e.id}" style="margin-top:.4rem">
+          <input type="time" data-c="task" data-f="time" value="${esc(x.time)}" style="width:7rem">
+          <select data-c="task" data-f="label" class="grow">${data.taskLabels.map((l) => `<option ${l === x.label ? 'selected' : ''}>${esc(l)}</option>`).join('')}${data.taskLabels.includes(x.label) ? '' : `<option selected>${esc(x.label)}</option>`}</select>
+          <input type="number" min="0" data-c="task" data-f="count" value="${esc(x.count ?? '')}" placeholder="Anz." style="width:4.5rem">
+          <input data-c="task" data-f="note" value="${esc(x.note)}" placeholder="Notiz" class="grow">
+          <label class="check"><input type="checkbox" data-c="task" data-f="alarm" ${x.alarm ? 'checked' : ''}>Wecker</label>
+          <button class="small danger" data-a="deltask">✕</button></div>`).join('');
+      return `<div class="card"><div class="row nowrap">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${C.fmtHours(C.entryMinutes(data, e))}</div></span><button class="small danger" data-a="delentry" data-v="${e.id}">Entfernen</button></div>
+        ${(t.alarms || []).map((a) => `<label class="check"><input type="checkbox" data-c="alarmday" data-e="${e.id}" data-v="${a.id}" ${a.on && !(e.alarmsOff || []).includes(a.id) ? 'checked' : ''} ${a.on ? '' : 'disabled'}>⏰ ${esc(alarmText(a))}${a.note ? ' – ' + esc(a.note) : ''}</label>`).join('')}
+        ${night || e.tasks?.length ? `<div>${tasks}<button class="small" data-a="addtask" data-v="${e.id}">+ Durchgang / Aufgabe</button></div>` : `<button class="small" data-a="addtask" data-v="${e.id}">+ Aufgabe</button>`}
+        <div class="row nowrap"><label class="field grow">Mehrzeit (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="overtime" value="${esc(e.overtime ?? '')}"></label><label class="field grow">Früher gegangen (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="early" value="${esc(e.early ?? '')}"></label></div></div>`;
+    }).join('');
+    const reminders = (day.reminders || []).map((r) => `<div class="row" data-rem="${r.id}" style="margin:.3rem 0"><input type="time" data-c="rem" data-f="time" value="${esc(r.time)}" style="width:7rem"><input class="grow" data-c="rem" data-f="note" value="${esc(r.note)}" placeholder="Notiz zum Wecker"><label class="check"><input type="checkbox" data-c="rem" data-f="on" ${r.on ? 'checked' : ''}>an</label><button class="small danger" data-a="delrem">✕</button></div>`).join('');
+    return [esc(dfmt(date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })), `<div data-date="${date}">
+      <div class="row nowrap"><button data-a="daystep" data-v="-1">‹ Vortag</button><span class="grow"></span><button data-a="daystep" data-v="1">Folgetag ›</button></div>
+      ${entries}
+      <h2>Schicht dazu</h2><div class="palette">${data.types.map((t) => `<button data-a="addentry" data-v="${t.id}" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</button>`).join('')}</div>
+      <h2>Termine &amp; ToDos</h2><div class="card">${items.map((o) => itemLine(o)).join('') || '<span class="muted">Noch nichts.</span>'}<div style="margin-top:.5rem"><button class="small primary" data-a="new" data-v="${date}">+ Neu</button></div></div>
+      <h2>Erinnerungen</h2><div class="card">${reminders}<button class="small" data-a="addrem">+ Erinnerung</button></div></div>`];
+  };
+}
+
+const alarmText = (a) => {
+  const when = a.anchor === 'fixed' ? `um ${a.time}` : `${a.offset ? `${Math.abs(a.offset)} Min. ${a.offset < 0 ? 'vor' : 'nach'} ` : 'bei '}${C.ANCHORS[a.anchor]}`;
+  return when + (a.dayBefore ? ' (am Vortag)' : '');
+};
+
+function itemSheet(id, key, date) {
+  const draft = id ? null : { id: C.uid(), kind: 'todo', title: '', detail: '', date, time: '', repeat: 'none', private: true, work: false };
+  return () => {
+    const item = draft || data.items[id];
+    const occ = id ? { item, key, date: item.overrides?.[key]?.date || (item.repeat === 'none' ? item.date : key) } : { date };
+    const o = id ? item.overrides?.[key] : null;
+    const title = o?.title ?? item.title;
+    const detail = plain_lines(o?.detail ?? item.detail);
+    const r = item.reminder || {};
+    return [id ? 'Bearbeiten' : 'Neuer Eintrag', `<form id="itemform" data-id="${id || ''}" data-new="${esc(draft?.id || '')}" data-k="${key || ''}">
+      <label class="field">Art<select name="kind">${opts({ todo: 'ToDo (nur du)', event: 'Termin', birthday: 'Geburtstag', memorial: 'Todestag' }, item.kind)}</select></label>
+      <label class="field">Titel<input name="title" value="${esc(title)}" required></label>
+      <label class="field">Notiz<textarea name="detail" rows="5">${esc(detail)}</textarea></label>
+      <div class="row nowrap"><label class="field grow">Datum<input type="date" name="date" value="${occ.date}" required></label><label class="field grow">Uhrzeit<input type="time" name="time" value="${esc(item.time)}"></label></div>
+      <label class="field">Wiederholung<select name="repeat">${opts(C.REPEAT, item.repeat)}</select></label>
+      <label class="field">Sichtbarkeit<select name="vis">${opts({ private: 'Privat – wird nie geteilt', work: 'Arbeit – kann geteilt werden', open: 'Geburtstag: darf geteilt werden' }, item.work ? 'work' : item.private === false ? 'open' : 'private')}</select></label>
+      <label class="field">Erinnern um<input type="time" name="rtime" value="${esc(r.time)}"></label>
+      <label class="check"><input type="checkbox" name="rbefore" ${r.dayBefore ? 'checked' : ''}>am Vortag</label>
+      <label class="check"><input type="checkbox" name="ralarm" ${r.alarm ? 'checked' : ''}>als Wecker klingeln (sonst leise Mitteilung)</label>
+      <label class="field">Text beim Klingeln<input name="rnote" value="${esc(r.note)}"></label>
+      <div class="row"><button class="primary" type="submit">Speichern</button>${id ? `<button type="button" class="danger" data-a="delitem" data-id="${id}" data-k="${key}">Löschen</button>${item.repeat !== 'none' ? `<button type="button" class="danger" data-a="skipitem" data-id="${id}" data-k="${key}">Nur diesen Termin löschen</button>` : ''}` : ''}</div></form>`];
+  };
+}
+const plain_lines = (html) => String(html || '').split('<br>').map(plain).join('\n');
+
+function submitItem(form) {
+  const f = Object.fromEntries(new FormData(form));
+  const id = form.dataset.id || form.dataset.new, key = form.dataset.k;
+  change(() => {
+    const old = data.items[id];
+    const item = old || { id, date: f.date, repeat: 'none' };
+    const series = old && old.repeat !== 'none' && f.repeat === old.repeat;
+    const oldTitle = old?.overrides?.[key]?.title ?? old?.title;
+    const oldDetail = old?.overrides?.[key]?.detail ?? old?.detail;
+    // unveränderter Text behält seine Fett-Formatierung
+    const detail = old && f.detail.replace(/\r/g, '') === plain_lines(oldDetail) ? oldDetail : f.detail.split(/\r?\n/).map((l) => l.replace(/</g, '&lt;')).join('<br>');
+    Object.assign(item, {
+      kind: f.kind, time: f.time, repeat: f.repeat, private: f.vis === 'private', work: f.vis === 'work',
+      reminder: f.rtime ? { time: f.rtime, dayBefore: !!f.rbefore, alarm: !!f.ralarm, note: f.rnote } : null,
+      updated: Date.now(),
+    });
+    if (series) {
+      // Text gilt für die ganze Serie, ein geändertes Datum nur für diesen Termin
+      if (f.title !== oldTitle || detail !== oldDetail) {
+        item.title = f.title; item.detail = detail;
+        for (const [k, o] of Object.entries(item.overrides || {})) if (k >= key) { delete o.title; delete o.detail; }
+      }
+      const current = item.overrides?.[key]?.date || key;
+      if (f.date !== current) C.reschedule({ item, key }, f.date);
+    } else {
+      Object.assign(item, { title: f.title, detail, date: f.date });
+      delete item.overrides; delete item.ruleAfter; delete item.dom; delete item.weekday; delete item.until;
+    }
+    data.items[id] = item;
+  });
+  closeSheet();
+}
+
+// ----- Schichtarten -----
+function typesSheet() {
+  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${data.types.map((t) => `<div class="card row nowrap" data-a="type" data-v="${t.id}" role="button">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : C.GROUPS[t.group])}${t.alarms.length ? ' · ' + t.alarms.length + ' Wecker' : ''}</div></span></div>`).join('')}`];
+}
+
+function typeSheet(id) {
+  return () => {
+    const t = C.typeById(data, id);
+    const alarms = t.alarms.map((a) => `<div class="card" data-alarm="${a.id}">
+      <label class="check"><input type="checkbox" data-c="al" data-f="on" ${a.on ? 'checked' : ''}>Wecker an</label>
+      <label class="field">Bezogen auf<select data-c="al" data-f="anchor">${opts(C.ANCHORS, a.anchor)}</select></label>
+      ${a.anchor === 'fixed' ? `<label class="field">Uhrzeit<input type="time" data-c="al" data-f="time" value="${esc(a.time)}"></label>`
+        : `<div class="row nowrap"><label class="field grow">Minuten<input type="number" min="0" data-c="al" data-f="minutes" value="${Math.abs(a.offset || 0)}"></label><label class="field grow">vorher / nachher<select data-c="al" data-f="dir">${opts({ '-1': 'vorher', 1: 'nachher' }, a.offset > 0 ? 1 : -1)}</select></label></div>`}
+      <label class="check"><input type="checkbox" data-c="al" data-f="dayBefore" ${a.dayBefore ? 'checked' : ''}>am Vortag</label>
+      <label class="field">Notiz beim Klingeln<input data-c="al" data-f="note" value="${esc(a.note)}"></label>
+      <button class="small danger" data-a="delalarm" data-v="${a.id}">Wecker löschen</button></div>`).join('');
+    const time = (f, l) => `<label class="field grow">${l}<input type="time" data-c="ty" data-f="${f}" value="${esc(t[f])}"></label>`;
+    return [esc(t.name), `<div data-type="${t.id}">
+      <label class="field">Name<input data-c="ty" data-f="name" value="${esc(t.name)}"></label>
+      <div class="row nowrap"><label class="field grow">Kürzel<input data-c="ty" data-f="short" value="${esc(t.short)}"></label><label class="field">Farbe<input type="color" data-c="ty" data-f="color" value="${color(t.color)}" style="width:4rem"></label><label class="field">Schrift<input type="color" data-c="ty" data-f="textColor" value="${color(t.textColor, '#000000')}" style="width:4rem"></label></div>
+      <label class="field">Gruppe (bestimmt, wer es sehen darf)<select data-c="ty" data-f="group">${opts(C.GROUPS, t.group)}</select></label>
+      <div class="row nowrap">${time('start', 'Beginn')}${time('end', 'Ende')}</div>
+      <div class="row nowrap">${time('start2', '2. Teil von')}${time('end2', '2. Teil bis')}</div>
+      <label class="field">Pausen (für Pausenwecker), z. B. 12:00-12:30, 18:00-18:15<input data-c="ty" data-f="breaks" value="${esc((t.breaks || []).map((b) => `${b.from}-${b.to}`).join(', '))}"></label>
+      <div class="row nowrap"><label class="field grow">Unbezahlte Pause (Min.)<input type="number" min="0" data-c="ty" data-f="breakMin" value="${t.breakMin || 0}"></label><label class="field grow">Zählt als Stunden<input type="number" step="0.01" min="0" data-c="ty" data-f="hours" value="${(t.hours || 0) / 60}"></label></div>
+      <label class="field">Automatisch dazu eintragen<select data-c="ty" data-f="extras">${opts(Object.fromEntries([['', '– nichts –'], ...data.types.filter((x) => x.id !== t.id).map((x) => [x.id, x.name])]), t.extras?.[0] || '')}</select></label>
+      <label class="field">Vorlage Aufgaben (je Zeile: Uhrzeit Aufgabe)<textarea rows="4" data-c="ty" data-f="template">${esc((t.taskTemplate || []).map((x) => `${x.time} ${x.label}`).join('\n'))}</textarea></label>
+      <h2>Wecker</h2>${alarms}<button data-a="addalarm">+ Wecker</button>
+      <h2></h2><button class="danger" data-a="deltype">Schichtart löschen</button></div>`];
+  };
+}
+
+function editType(el) {
+  const t = C.typeById(data, el.closest('[data-type]').dataset.type);
+  const f = el.dataset.f;
+  change(() => {
+    if (f === 'breaks') t.breaks = [...el.value.matchAll(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/g)].map((m) => ({ from: m[1].padStart(5, '0'), to: m[2].padStart(5, '0') }));
+    else if (f === 'breakMin') t.breakMin = Number(el.value) || 0;
+    else if (f === 'hours') t.hours = Math.round((Number(el.value) || 0) * 60);
+    else if (f === 'extras') t.extras = el.value ? [el.value] : [];
+    else if (f === 'template') t.taskTemplate = el.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const m = l.match(/^(\d{1,2}:\d{2})?\s*(.*)$/); return { time: (m[1] || '').padStart(m[1] ? 5 : 0, '0'), label: m[2] }; });
+    else t[f] = el.value;
+    if (['start', 'end', 'start2', 'end2', 'breakMin'].includes(f)) t.hours = C.spanMinutes(t);
+  });
+  redraw();
+}
+
+function labelsSheet() {
+  return ['Nachtdienst-Aufgaben', `<label class="field">Eine Bezeichnung je Zeile (ändern oder ergänzen)<textarea rows="10" data-c="labels">${esc(data.taskLabels.join('\n'))}</textarea></label>`];
+}
+
+// ----- Server und Updates -----
+const DEFAULT_SERVER = 'https://dienstkalender.jesuheim.workers.dev';
+const REPO = 'Zockerzimmer/dienstkalender'; // "besitzer/name" auf GitHub; leer = keine Update-Prüfung
+let update = null;
+async function checkUpdate() {
+  const current = P.appVersion();
+  if (!current || !REPO) return;
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`);
+  if (!res.ok) return;
+  const latest = await res.json();
+  if (Number(latest.tag_name?.replace(/^v/, '')) > current) { update = latest.html_url; if (tab === 'heute' && !sheetStack.length) render(); }
+}
+
+// ----- Teilen -----
+function sharingSheet() {
+  if (!account) {
+    return ['Konto', `<form id="loginform"><div class="card muted">Einmal anlegen. Deine Daten werden auf deinem Handy verschlüsselt, der Server kann sie nicht lesen. <b>Passwort gut aufheben:</b> Es kann nicht zurückgesetzt werden.</div>
+      <label class="field">Adresse des Servers<input name="server" type="url" required placeholder="https://…" value="${esc(data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER))}"></label>
+      <label class="field">E-Mail<input name="email" type="email" required autocomplete="username"></label>
+      <label class="field">Passwort (mindestens 10 Zeichen)<input name="password" type="password" minlength="10" required autocomplete="current-password"></label>
+      <label class="field">Einladungswort (nur beim Anlegen eines Kontos)<input name="invite" autocomplete="off" autocapitalize="off"></label>
+      <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form>`];
+  }
+  return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button></div></div>
+    <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Code senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
+    <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>`];
+}
+
+function shareSheet(id) {
+  const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false };
+  return () => {
+    const s = draft || data.shares.find((x) => x.id === id);
+    const check = (name, label, on, value = '') => `<label class="check"><input type="checkbox" name="${name}" value="${value}" ${on ? 'checked' : ''}>${label}</label>`;
+    window.shareDraft = s;
+    return [id ? 'Code ändern' : 'Neuer Code', `<form id="shareform">
+      <label class="field">Für wen? (nur für dich)<input name="name" value="${esc(s.name)}" required placeholder="z. B. Familie"></label>
+      <label class="field">Dein Name, den die anderen sehen<input name="ownerName" value="${esc(s.ownerName || data.shares[0]?.ownerName || '')}"></label>
+      <h2>Sichtbar ist</h2><div class="card">${Object.entries(C.GROUPS).map(([k, l]) => check('group', l, s.groups.includes(k), k)).join('')}</div>
+      <div class="card">${check('times', 'Uhrzeiten der Dienste', s.times)}${check('tasks', 'Nachtdienst-Aufgaben', s.tasks)}${check('workEvents', 'Termine mit „Arbeit“', s.workEvents)}${check('birthdays', 'freigegebene Geburtstage', s.birthdays)}</div>
+      <div class="muted">Private Termine, ToDos, Notizen und Erinnerungen werden nie geteilt.</div>
+      <button class="primary" type="submit">Speichern</button></form>`];
+  };
+}
+
+async function submitShare(form) {
+  const f = new FormData(form);
+  const s = { ...window.shareDraft, name: f.get('name'), ownerName: f.get('ownerName'), groups: f.getAll('group'), times: f.has('times'), tasks: f.has('tasks'), workEvents: f.has('workEvents'), birthdays: f.has('birthdays') };
+  change(() => { data.shares = [...data.shares.filter((x) => x.id !== s.id), s]; });
+  closeSheet();
+  await publishShare(s);
+  toast('Code gespeichert und aktualisiert.');
+}
+
+function receivedSheet() {
+  return ['Pläne von anderen', `${data.received.map((r, i) => `<div class="card"><b>${esc(r.cache?.owner || r.name || 'Plan')}</b><div class="muted">${r.fetched ? 'Stand: ' + esc(new Date(r.cache.updated).toLocaleString('de-AT')) : ''}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="openreceived" data-v="${i}">Ansehen</button><button class="small danger" data-a="delreceived" data-v="${i}">Entfernen</button></div></div>`).join('')}
+    <form id="codeform"><label class="field">Code, den du bekommen hast<textarea name="code" rows="3" required></textarea></label><button class="primary" type="submit">Hinzufügen</button></form>`];
+}
+
+function viewerSheet() {
+  const plan = viewing.plan, m = viewing.month;
+  const dates = gridDates(m);
+  const types = Object.fromEntries(plan.types.map((t) => [t.id, t]));
+  const rows = dates.filter((d) => d.slice(0, 7) === m && (plan.days[d] || plan.items.some((i) => i.date === d)));
+  return [esc(plan.owner || 'Plan'), `<div class="row nowrap"><button data-a="vmonth" data-v="-1">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1">›</button></div>
+    <div class="muted">Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT'))}${viewing.offline ? ' (ohne Verbindung)' : ''}</div>
+    <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => `<div class="cell ${d.slice(0, 7) !== m ? 'out' : ''} ${d === C.today() ? 'today' : ''}"><div class="num">${Number(d.slice(8))}</div>${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>` : ''; }).join('')}</div>`).join('')}</div>
+    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${esc(t.name)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`];
+}
+
+// ----- Import, Sicherung, Wecker -----
+let imported = null;
+function importSheet() {
+  if (!imported) {
+    return ['Aus Shifter übernehmen', `<div class="card">1. In Shifter eine Sicherung erstellen.<br>2. Hier die Datei <b>.Shifter</b> wählen.<br><span class="muted">Die Datei bleibt auf deinem Handy.</span></div><button class="primary" data-a="pickbackup">Datei wählen</button>`];
+  }
+  const { report: r } = imported;
+  return ['Prüfen und übernehmen', `<div class="card"><b>${r.types}</b> Schichtarten<br><b>${r.days}</b> Tage mit Schichten<br><b>${r.series.filter((s) => s.active).length}</b> wiederkehrende ToDos (${r.series.length - r.series.filter((s) => s.active).length} beendete)<br><b>${r.persons}</b> Geburts- und Todestage<br><b>${r.oneTime}</b> einmalige Termine</div>
+    ${r.unsure.length ? `<h2 class="warn">Bitte prüfen: Rhythmus unklar</h2><div class="card">${r.unsure.map((u) => `<div class="item"><div class="body">${esc(u.title)}<div class="detail">${C.REPEAT[u.repeat]} · zuletzt ${u.dates.map((d) => esc(dfmt(d, { day: 'numeric', month: 'numeric', year: '2-digit' }))).join(', ')}</div></div></div>`).join('')}</div>` : ''}
+    <h2>Wiederkehrende ToDos</h2><div class="card">${r.series.filter((s) => s.active).map((s) => `<div class="item"><div class="body">${esc(s.title)}<div class="detail">${C.REPEAT[s.repeat]}</div></div></div>`).join('')}</div>
+    <div class="card warn">„Übernehmen“ ersetzt alle Schichten und Einträge in dieser App. Deine Codes bleiben.</div>
+    <button class="primary" data-a="applyimport">Übernehmen</button>`];
+}
+
+function backupSheet() {
+  return ['Sicherung als Datei', `<div class="card warn">Die Datei enthält alle deine Daten unverschlüsselt. Nicht in Gruppen weiterschicken.</div><div class="row"><button class="primary" data-a="exportfile">Speichern</button><button data-a="restorefile">Wiederherstellen</button></div>`];
+}
+
+function alarmSheet() {
+  const s = P.alarmStatus();
+  if (!s) return ['Wecker', '<div class="card">Wecker gibt es nur in der Android-App.</div>'];
+  const row = (ok, label, which) => `<div class="card row nowrap"><span>${ok === null ? '❔' : ok ? '✅' : '❌'}</span><span class="grow">${label}</span><button class="small" data-a="setting" data-v="${which}">Öffnen</button></div>`;
+  return ['Wecker einrichten', row(s.notifications, 'Mitteilungen erlaubt', 'notifications') + row(s.exact, 'Exakte Wecker erlaubt', 'exact') + row(s.fullScreen, 'Anzeige über dem Sperrbildschirm', 'fullscreen') + row(s.battery, 'Akku: keine Einschränkungen', 'battery') + row(null, 'Xiaomi/POCO: „Autostart“ einschalten und unter „Weitere Berechtigungen“ die Anzeige am Sperrbildschirm und Pop-ups erlauben', 'app')
+    + '<button class="primary" data-a="testalarm">Testwecker in 1 Minute</button><div class="muted">Danach das Handy sperren und warten. Bis das zuverlässig klappt, die Wecker in Shifter eingeschaltet lassen.</div>'];
+}
+
+function csv() {
+  const [from, to] = periodRange();
+  const q = (v) => `"${String(v).replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"`;
+  const rows = [['Datum', 'Kürzel', 'Art', 'Stunden']];
+  for (const d of Object.keys(data.days).sort()) {
+    if (d < from || d > to) continue;
+    for (const e of data.days[d].entries) { const t = C.typeById(data, e.type); if (t) rows.push([d, t.short, t.name, (C.entryMinutes(data, e) / 60).toFixed(2).replace('.', ',')]); }
+  }
+  P.saveFile(`dienste_${from}_${to}.csv`, '﻿' + rows.map((r) => r.map(q).join(';')).join('\r\n'), 'text/csv');
+}
+
+// ---------- Ereignisse ----------
+const occFrom = (el) => { const item = data.items[el.dataset.id]; const key = el.dataset.k; return { item, key }; };
+const sheetDate = () => $('#sheet [data-date]').dataset.date;
+const shiftMonth = (m, n) => C.iso(new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1, 12)).slice(0, 7);
+
+function moveAll(date) {
+  const list = C.overdueTodos(data);
+  change(() => list.forEach((o) => C.reschedule(o, date)));
+  render();
+  toast(`${list.length} ToDos verschoben. „Zurück“ im Kalender macht es rückgängig.`);
+}
+
+const actions = {
+  tab: (el) => { tab = el.dataset.v; render(); window.scrollTo(0, 0); },
+  back: closeSheet,
+  day: (el) => openSheet(daySheet(el.dataset.v)),
+  cell: (el) => {
+    const d = el.dataset.v;
+    if (!paint) return openSheet(daySheet(d));
+    change(() => {
+      const found = C.getDay(data, d).entries.find((e) => e.type === paint);
+      if (found) C.removeEntry(data, d, found.id); else C.addEntry(data, d, paint);
+    });
+    render();
+  },
+  month: (el) => { month = shiftMonth(month, Number(el.dataset.v)); render(); },
+  thismonth: () => { month = C.today().slice(0, 7); render(); },
+  filter: (el) => { filter[el.dataset.v] = !filter[el.dataset.v]; render(); },
+  view: () => { data.settings.view = data.settings.view === 'voll' ? 'kompakt' : 'voll'; persist(); render(); },
+  paint: () => { paint = paint === null ? '' : null; render(); },
+  pick: (el) => { paint = el.dataset.v; render(); },
+  undo,
+  overdue: () => { tab = 'todos'; todoView = 'faellig'; search = ''; render(); },
+  todoview: (el) => { todoView = el.dataset.v; render(); },
+  moveall: (el) => moveAll({ today: C.today(), tomorrow: C.addDays(C.today(), 1), free: C.nextFreeDay(data) }[el.dataset.v]),
+  item: (el) => openSheet(itemSheet(el.dataset.id, el.dataset.k)),
+  new: (el) => openSheet(itemSheet(null, null, el.dataset.v)),
+  delitem: (el) => { if (!confirm('Ganzen Eintrag (alle Wiederholungen) löschen?')) return; change(() => (data.items[el.dataset.id] = { id: el.dataset.id, deleted: true, updated: Date.now() })); closeSheet(); },
+  skipitem: (el) => { change(() => { const { item, key } = occFrom(el); item.overrides ||= {}; item.overrides[key] = { ...item.overrides[key], skip: true }; item.updated = Date.now(); }); closeSheet(); },
+  daystep: (el) => { sheetStack[sheetStack.length - 1] = daySheet(C.addDays(sheetDate(), Number(el.dataset.v))); redraw(); },
+  addentry: (el) => { change(() => C.addEntry(data, sheetDate(), el.dataset.v)); redraw(); },
+  delentry: (el) => { change(() => C.removeEntry(data, sheetDate(), el.dataset.v)); redraw(); },
+  addtask: (el) => { change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === el.dataset.v); (e.tasks ||= []).push({ id: C.uid(), time: '', label: data.taskLabels[0] || 'Aufgabe', count: '', note: '' }); day.updated = Date.now(); }); redraw(); },
+  deltask: (el) => { const row = el.closest('[data-task]'); change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === row.dataset.e); e.tasks = e.tasks.filter((x) => x.id !== row.dataset.task); day.updated = Date.now(); }); redraw(); },
+  addrem: () => { change(() => { const day = C.getDay(data, sheetDate(), true); day.reminders ||= []; day.reminders.push({ id: C.uid(), time: '09:00', note: '', on: true }); day.updated = Date.now(); }); redraw(); },
+  delrem: (el) => { const id = el.closest('[data-rem]').dataset.rem; change(() => { const day = C.getDay(data, sheetDate()); day.reminders = day.reminders.filter((r) => r.id !== id); day.updated = Date.now(); }); redraw(); },
+  statstep: (el) => { month = shiftMonth(month, Number(el.dataset.v) * (period.mode === 'jahr' ? 12 : 1)); if (period.mode === 'zeitraum') period.mode = 'monat'; render(); },
+  period: (el) => { period.mode = el.dataset.v; if (period.mode === 'zeitraum' && !period.from) [period.from, period.to] = [month + '-01', C.today()]; render(); },
+  csv,
+  types: () => openSheet(typesSheet),
+  type: (el) => openSheet(typeSheet(el.dataset.v)),
+  newtype: () => { const id = C.uid(); change(() => data.types.push({ id, name: 'Neue Schicht', short: 'Neu', group: 'dienst', start: '08:00', end: '16:00', start2: '', end2: '', breakMin: 0, breaks: [], hours: 480, color: '#8ecae6', textColor: '#000000', alarms: [], extras: [], taskTemplate: [] })); openSheet(typeSheet(id)); },
+  deltype: (el) => {
+    const id = el.closest('[data-type]').dataset.type;
+    const used = Object.values(data.days).filter((d) => d.entries.some((e) => e.type === id)).length;
+    if (!confirm(used ? `Diese Schichtart steht an ${used} Tagen. Samt diesen Einträgen löschen?` : 'Schichtart löschen?')) return;
+    change(() => { data.types = data.types.filter((t) => t.id !== id); for (const d of Object.values(data.days)) if (d.entries.some((e) => e.type === id)) { d.entries = d.entries.filter((e) => e.type !== id); d.updated = Date.now(); } });
+    closeSheet();
+  },
+  addalarm: (el) => { const t = C.typeById(data, el.closest('[data-type]').dataset.type); change(() => t.alarms.push({ id: C.uid(), anchor: 'start', offset: -60, time: '', dayBefore: false, note: '', on: true })); redraw(); },
+  delalarm: (el) => { const t = C.typeById(data, el.closest('[data-type]').dataset.type); change(() => (t.alarms = t.alarms.filter((a) => a.id !== el.dataset.v))); redraw(); },
+  labels: () => openSheet(labelsSheet),
+  sharing: () => openSheet(sharingSheet),
+  editshare: (el) => openSheet(shareSheet(el.dataset.v)),
+  sendshare: async (el) => {
+    const s = data.shares.find((x) => x.id === el.dataset.v);
+    await publishShare(s);
+    await P.shareText(`Mein Dienstplan – in der App „Dienstkalender“ unter Mehr → Pläne von anderen einfügen:\n${S.codeOf(account.server, s)}`);
+    if (!P.isAndroid && !navigator.share) toast('Code kopiert.');
+  },
+  delshare: async (el) => {
+    if (!confirm('Diesen Code sperren? Wer ihn hat, sieht dann nichts Neues mehr.')) return;
+    await S.api(account.server, '/share/' + el.dataset.v, { method: 'DELETE', token: account.token });
+    change(() => (data.shares = data.shares.filter((s) => s.id !== el.dataset.v)));
+    redraw();
+  },
+  syncnow: async () => { await sync(); redraw(); toast('Gesichert.'); },
+  logout: () => { account = null; localStorage.removeItem('dk-account'); redraw(); },
+  received: () => openSheet(receivedSheet),
+  openreceived: async (el) => {
+    const r = data.received[Number(el.dataset.v)];
+    let offline = false;
+    try { await fetchReceived(r); } catch (e) { if (!r.cache || e.status === 404) throw e; offline = true; }
+    viewing = { plan: r.cache, month: C.today().slice(0, 7), offline };
+    openSheet(viewerSheet);
+  },
+  delreceived: (el) => { change(() => data.received.splice(Number(el.dataset.v), 1)); redraw(); },
+  vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); redraw(); },
+  import: () => { imported = null; openSheet(importSheet); },
+  starter: () => { change(() => (data.types = starterTypes())); render(); },
+  pickbackup: async () => {
+    const raw = await P.pickBackup(RAW_QUERIES);
+    toast('Wird gelesen …');
+    imported = convert(raw);
+    redraw();
+  },
+  applyimport: () => {
+    change(() => { data = { ...imported.data, shares: data.shares, received: data.received, settings: { ...data.settings, ...imported.data.settings } }; });
+    imported = null;
+    sheetStack = [];
+    $('#sheet').hidden = true;
+    tab = 'kalender';
+    render();
+    toast('Übernommen.');
+  },
+  backup: () => openSheet(backupSheet),
+  exportfile: () => P.saveFile(`dienstkalender_${C.today()}.json`, JSON.stringify(data)),
+  restorefile: async () => {
+    const file = await P.pickFile('.json,application/json');
+    if (!file) return;
+    const restored = JSON.parse(await file.text());
+    if (restored.version !== 1 || !Array.isArray(restored.types) || !restored.days || !restored.items) throw new Error('Das ist keine Sicherung dieser App.');
+    if (!confirm('Aktuelle Daten durch die Sicherung ersetzen?')) return;
+    change(() => (data = { ...C.emptyData(), ...restored }));
+    closeSheet();
+  },
+  alarmsetup: () => openSheet(alarmSheet),
+  setting: (el) => P.openSetting(el.dataset.v),
+  testalarm: () => { P.testAlarm(); toast('Testwecker in 1 Minute.'); },
+  getupdate: () => P.openUrl(update),
+};
+
+function starterTypes() {
+  const mk = (id, short, name, start, end, col) => ({ id, short, name, group: groupFor(name, short), start, end, start2: '', end2: '', breakMin: 0, breaks: [], color: col, textColor: '#000000', alarms: [], extras: [], taskTemplate: [], hours: start && end ? (C.minutes(end) - C.minutes(start) + 1440) % 1440 : 0 });
+  return [mk('frueh', 'F', 'Frühdienst', '07:00', '15:00', '#f9c74f'), mk('spaet', 'S', 'Spätdienst', '13:00', '21:00', '#90be6d'), mk('nacht', 'N', 'Nachtdienst', '20:00', '07:00', '#8d99ae'), mk('urlaub', 'U', 'Urlaub', '', '', '#43aa8b'), mk('frei', 'frei', 'frei', '', '', '#d8f3dc')];
+}
+
+const changes = {
+  done: (el) => { change(() => C.setDone(occFrom(el), el.checked)); if (sheetStack.length) redraw(); else render(); },
+  moveall: (el) => el.value && moveAll(el.value),
+  from: (el) => { period.from = el.value; render(); },
+  to: (el) => { period.to = el.value; render(); },
+  soll: (el) => { data.settings.soll ||= {}; data.settings.soll[month] = el.value === '' ? undefined : Number(el.value); persist(); render(); },
+  font: (el) => { data.settings.fontScale = Number(el.value); persist(); render(); },
+  labels: (el) => change(() => (data.taskLabels = el.value.split('\n').map((l) => l.trim()).filter(Boolean))),
+  alarmday: (el) => change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === el.dataset.e); const off = new Set(e.alarmsOff); if (el.checked) off.delete(el.dataset.v); else off.add(el.dataset.v); e.alarmsOff = [...off]; day.updated = Date.now(); }),
+  extra: (el) => { change(() => { const day = C.getDay(data, sheetDate()); day.entries.find((x) => x.id === el.dataset.e)[el.dataset.f] = Number(el.value) || 0; day.updated = Date.now(); }); redraw(); },
+  task: (el) => change(() => { const row = el.closest('[data-task]'); const day = C.getDay(data, sheetDate()); const task = day.entries.find((x) => x.id === row.dataset.e).tasks.find((x) => x.id === row.dataset.task); task[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; day.updated = Date.now(); }),
+  rem: (el) => change(() => { const day = C.getDay(data, sheetDate()); day.reminders.find((r) => r.id === el.closest('[data-rem]').dataset.rem)[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; day.updated = Date.now(); }),
+  ty: editType,
+  al: (el) => {
+    const t = C.typeById(data, el.closest('[data-type]').dataset.type);
+    const a = t.alarms.find((x) => x.id === el.closest('[data-alarm]').dataset.alarm);
+    const f = el.dataset.f;
+    change(() => {
+      if (f === 'on' || f === 'dayBefore') a[f] = el.checked;
+      else if (f === 'minutes') a.offset = (a.offset > 0 ? 1 : -1) * Math.abs(Number(el.value) || 0);
+      else if (f === 'dir') a.offset = Number(el.value) * Math.abs(a.offset || 0);
+      else a[f] = el.value;
+    });
+    if (f === 'anchor') redraw();
+  },
+};
+
+setupScan({ get data() { return data; }, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
+actions.scan = () => openSheet(scanSheet());
+Object.assign(actions, scanActions);
+Object.assign(changes, scanChanges);
+
+const guard = async (fn) => { try { await fn(); } catch (e) { console.error(e); toast(e.message || 'Fehler'); } };
+
+document.addEventListener('click', (ev) => {
+  if (ev.target.closest('input, select, textarea, label')) return;
+  const el = ev.target.closest('[data-a]');
+  if (el && actions[el.dataset.a]) guard(() => actions[el.dataset.a](el));
+});
+document.addEventListener('change', (ev) => {
+  const c = ev.target.dataset.c;
+  if (c && changes[c]) guard(() => changes[c](ev.target));
+});
+document.addEventListener('input', (ev) => { if (ev.target.id === 'search') { search = ev.target.value; drawTodoList(); } });
+document.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const button = ev.submitter;
+  guard(async () => {
+    if (form.id === 'itemform') submitItem(form);
+    if (form.id === 'shareform') await submitShare(form);
+    if (form.id === 'loginform') {
+      const f = Object.fromEntries(new FormData(form));
+      if (button) button.disabled = true;
+      try {
+        account = await S.signIn(f.server, f.email, f.password, button?.value === 'register', f.invite);
+        data.settings.server = f.server;
+        saveAccount();
+        await sync();
+        redraw();
+      } finally { if (button) button.disabled = false; }
+    }
+    if (form.id === 'codeform') {
+      const code = String(new FormData(form).get('code'));
+      if (!S.parseCode(code)) throw new Error('Das ist kein gültiger Code.');
+      const r = { code: code.match(/DK1\.[\w.-]+/)[0] };
+      await fetchReceived(r);
+      change(() => (data.received = [...data.received.filter((x) => x.code !== r.code), r]));
+      redraw();
+    }
+  });
+});
+
+// Zurück-Taste von Android
+window.onAndroidBack = () => { if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); P.setAlarms(C.upcomingAlarms(data)); if (account) sync().catch(() => {}); } });
+
+render();
+P.setAlarms(C.upcomingAlarms(data));
+if (account) sync().catch((e) => console.warn(e));
+checkUpdate().catch(() => {}); // ohne Netz einfach kein Hinweis
