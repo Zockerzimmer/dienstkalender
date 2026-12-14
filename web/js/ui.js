@@ -630,7 +630,7 @@ const actions = {
     let text = 'Dienstkalender – die App für den Dienstplan (Android)\n\n1. Herunterladen: https://github.com/' + REPO + '/releases/latest\n2. Die Datei Dienstkalender.apk antippen und die Installation aus dieser Quelle erlauben';
     if (account) {
       const { invite } = await S.api(account.server, '/invite', { token: account.token });
-      if (invite) text += '\n3. Für ein eigenes Konto: Mehr → Konto & Freigaben\nEinladungswort: ' + invite;
+      if (invite) text += '\n3. Für ein eigenes Konto: Mehr → Konto & Teilen\nEinladungswort: ' + invite;
     }
     await P.shareText(text);
     if (!P.isAndroid) toast('Text kopiert.');

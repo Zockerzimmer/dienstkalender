@@ -28,7 +28,7 @@ export function d1(file = ':memory:') {
 }
 
 export function start(port = 8787, file = ':memory:') {
-  const env = { DB: d1(file) };
+  const env = { DB: d1(file), INVITE: process.env.INVITE };
   return createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {

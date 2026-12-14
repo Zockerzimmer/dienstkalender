@@ -22,7 +22,7 @@ Die App plant die Wecker 60 Tage im Voraus und erneuert das bei jedem Öffnen. A
 ## 4. Konto anlegen (Server ist eingerichtet)
 Der Server läuft unter `https://dienstkalender.jesuheim.workers.dev` (Datenbank in der EU) und ist in der App schon eingetragen.
 
-In der App unter **Mehr → Konto & Freigaben** E-Mail und Passwort eingeben und ein Konto anlegen. Dafür braucht es einmalig das Einladungswort, das du vom Betreiber bekommst.
+In der App unter **Mehr → Konto & Teilen** E-Mail und Passwort eingeben und ein Konto anlegen. Dafür braucht es einmalig das Einladungswort, das du vom Betreiber bekommst.
 
 **Das Passwort gut aufheben.** Es kann nicht zurückgesetzt werden, weil nur damit die Daten entschlüsselt werden können.
 
