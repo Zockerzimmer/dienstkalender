@@ -2,6 +2,7 @@ import * as C from './core.js';
 import * as P from './platform.js';
 import * as S from './sync.js';
 import * as X from './scan.js';
+import * as F from './find.js';
 import { scanSheet, scanActions, scanChanges, setupScan } from './scanui.js';
 import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
 
@@ -265,6 +266,7 @@ function renderMore() {
     + (P.isAndroid ? card('alarmsetup', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi') : '')
     + card('import', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen')
     + card('backup', 'Sicherung als Datei', 'Speichern oder wiederherstellen')
+    + `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>`
     + `<div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`;
 }
 
@@ -700,6 +702,7 @@ const changes = {
   from: (el) => { period.from = el.value; render(); },
   to: (el) => { period.to = el.value; render(); },
   soll: (el) => { data.settings.soll ||= {}; data.settings.soll[month] = el.value === '' ? undefined : Number(el.value); persist(); render(); },
+  ownname: (el) => { data.settings.scanName = el.value.trim(); persist(); },
   font: (el) => { data.settings.fontScale = Number(el.value); persist(); render(); },
   labels: (el) => change(() => (data.taskLabels = el.value.split('\n').map((l) => l.trim()).filter(Boolean))),
   alarmday: (el) => change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === el.dataset.e); const off = new Set(e.alarmsOff); if (el.checked) off.delete(el.dataset.v); else off.add(el.dataset.v); e.alarmsOff = [...off]; day.updated = Date.now(); }),
@@ -721,7 +724,7 @@ const changes = {
   },
 };
 
-setupScan({ get data() { return data; }, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
+setupScan({ get data() { return data; }, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, F, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
 actions.scan = () => openSheet(scanSheet());
 Object.assign(actions, scanActions);
 Object.assign(changes, scanChanges);

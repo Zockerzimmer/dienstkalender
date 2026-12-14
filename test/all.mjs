@@ -190,3 +190,34 @@ test('Server: Passwort mit dem Wiederherstellungscode neu setzen', async (t) => 
   for (let i = 0; i < 10; i++) await assert.rejects(S.recover(url, 'r@example.test', 'BBBB-BBBB-BBBB-BBBB-BBBB-BBBB', 'x'.repeat(12)));
   await assert.rejects(S.recover(url, 'r@example.test', code, 'viertes-passwort'), /Zu viele/);
 });
+
+test('Name im Plan: Groß/klein, Umlaute und Sonderzeichen egal', async () => {
+  const F = await import('../web/js/find.js');
+  const line = (text, x, y) => ({ text, x, y, w: text.length * 7, h: 12 });
+  const lines = [line('MUELLER, Jürgen', 20, 100), line('Maier-Huber, Zoe', 20, 140), line('GROSS,', 20, 180), line('Rene', 75, 181), line('PN', 300, 100)];
+  for (const q of ['Müller Jürgen', 'juergen mueller', 'MULLER']) assert.equal(F.findName(lines, q)[0]?.y, 100, q);
+  assert.equal(F.findName(lines, 'maier huber zoë')[0]?.y, 140);
+  assert.equal(F.findName(lines, 'Groß René')[0]?.y, 180);
+  assert.equal(F.findName(lines, 'Muler')[0]?.y, 100, 'ein Lesefehler ist erlaubt');
+  assert.equal(F.findName(lines, 'Berger').length, 0);
+  assert.equal(F.findName(lines, '').length, 0);
+});
+
+test('Zeile im Raster finden', async () => {
+  const { findRow } = await import('../web/js/find.js');
+  const W = 1100, H = 200, gray = new Uint8Array(W * H).fill(230);
+  for (let y = 40; y <= 140; y += 20) for (let x = 20; x < 1040; x++) gray[y * W + x] = gray[(y + 1) * W + x] = 60;
+  const columns = [20, ...Array.from({ length: 31 }, (_, i) => 200 + i * 26), 1040];
+  for (const x of columns) for (let y = 40; y <= 141; y++) gray[y * W + x] = gray[y * W + x + 1] = 60;
+  const c = findRow(gray, W, H, { x: 30, y: 84, w: 90, h: 12 }, 30);
+  assert.ok(c, 'gefunden');
+  assert.ok(Math.abs(c[0].x - 200) <= 2 && Math.abs(c[1].x - 980) <= 2, c[0].x + ' ' + c[1].x);
+  assert.ok(Math.abs(c[0].y - 80) <= 2 && Math.abs(c[2].y - 100) <= 2, c[0].y + ' ' + c[2].y);
+});
+
+test('Name im Plan: zusammengeklebt oder mit Lesefehler', async () => {
+  const F = await import('../web/js/find.js');
+  const at = (text, y) => [{ text, x: 20.5, y, w: 70.2, h: 12.4 }];
+  assert.equal(F.findName(at('BERGERThomas', 10), 'Berger').length, 1);
+  assert.equal(F.findName(at('HOLZ. Ana', 10), 'Anna Holz').length, 1);
+});

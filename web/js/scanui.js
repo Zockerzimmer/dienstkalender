@@ -39,11 +39,15 @@ export function scanSheet() {
     const { esc, data } = app;
     if (!data.types.length) return ['Dienstplan fotografieren', '<div class="card">Zuerst Schichtarten anlegen oder aus Shifter übernehmen.</div>'];
     if (!st.rows) {
-      const step = !st.image ? '' : st.points.length < 4
-        ? `<div class="card"><b>Tippe die Ecke ${CORNERS[st.points.length]} an</b><div class="muted">Die vier Ecken deiner Zeile, von der Zelle für den 1. bis zur Zelle für den letzten Tag. Ohne Namen und ohne Soll/Ist. Zum Zoomen den Regler benutzen.</div></div>` : '';
-      return ['Dienstplan fotografieren', `<label class="field">Monat des Plans<input type="month" data-c="scanmonth" value="${st.month}"></label>
+      const hit = st.matches?.[st.match];
+      const step = !st.image ? '' : st.searching ? '<div class="card">Suche deinen Namen …</div>'
+        : hit ? `<div class="card"><b>Zeile gefunden.</b> Stimmt der Name, und reicht der Rahmen genau vom 1. bis zum letzten Tag? Dann „Lesen“.<div style="overflow-x:auto;margin-top:.4rem"><img src="${hit.strip}" alt="Gefundene Zeile" style="height:2.4rem"></div>${st.matches.length > 1 ? `<button class="small" data-a="scannext">Anderer Treffer (${st.match + 1}/${st.matches.length})</button>` : ''}</div>`
+        : (st.notFound ? `<div class="card warn">${esc(st.notFound)}</div>` : '') + (st.points.length < 4
+        ? `<div class="card"><b>Tippe die Ecke ${CORNERS[st.points.length]} an</b><div class="muted">Die vier Ecken deiner Zeile, von der Zelle für den 1. bis zur Zelle für den letzten Tag. Ohne Namen und ohne Soll/Ist. Zum Zoomen den Regler benutzen.</div></div>` : '');
+      return ['Dienstplan fotografieren', `<label class="field">Dein Name im Dienstplan<input data-c="scanname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label>
+        <label class="field">Monat des Plans<input type="month" data-c="scanmonth" value="${st.month}"></label>
         <div class="row"><button class="primary" data-a="scanfile">${st.image ? 'Anderes Foto' : 'Foto aufnehmen oder wählen'}</button>${st.points.length ? '<button data-a="scanreset">Ecken neu</button>' : ''}${st.points.length === 4 ? '<button class="primary" data-a="scanread">Lesen</button>' : ''}</div>
-        ${step}${st.image ? `<label class="field">Zoom<input type="range" min="1" max="5" step="0.5" data-c="scanzoom" value="${st.zoom || 1}"></label><div id="scanbox" style="overflow:auto;max-height:60vh;position:relative;border:1px solid var(--line)"><div style="position:relative;width:${(st.zoom || 1) * 100}%"><img src="${st.url}" data-a="scanpoint" alt="Foto des Dienstplans" style="width:100%;display:block">${st.points.map((p) => `<span style="position:absolute;left:${(p.x / st.image.width) * 100}%;top:${(p.y / st.image.height) * 100}%;width:10px;height:10px;margin:-5px;border-radius:50%;background:#e0245e;pointer-events:none"></span>`).join('')}</div></div>` : ''}`];
+        ${step}${st.image ? `<label class="field">Zoom<input type="range" min="1" max="5" step="0.5" data-c="scanzoom" value="${st.zoom || 1}"></label><div id="scanbox" style="overflow:auto;max-height:60vh;position:relative;border:1px solid var(--line)"><div style="position:relative;width:${(st.zoom || 1) * 100}%"><img src="${st.url}" data-a="scanpoint" alt="Foto des Dienstplans" style="width:100%;display:block">${st.points.length === 4 ? `<svg viewBox="0 0 ${st.image.width} ${st.image.height}" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"><polygon points="${st.points.map((p) => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#e0245e" stroke-width="${st.image.width / 500}"/></svg>` : ''}${st.points.map((p) => `<span style="position:absolute;left:${(p.x / st.image.width) * 100}%;top:${(p.y / st.image.height) * 100}%;width:10px;height:10px;margin:-5px;border-radius:50%;background:#e0245e;pointer-events:none"></span>`).join('')}</div></div>` : ''}`];
     }
     const codes = [...new Set([...app.X.ROSTER_CODES, ...data.types.map((t) => t.short)])];
     return ['Prüfen', `<div class="card">Bitte jede Zeile mit dem Ausdruck vergleichen. <span class="warn">Rot</span> = unsicher gelesen. Erst „Übernehmen“ ändert den Kalender.</div>
@@ -76,6 +80,47 @@ function loadImage(file) {
 export async function useFile(file) {
   const { canvas, url } = await loadImage(file);
   Object.assign(st, { image: canvas, url, points: [], rows: null, zoom: 1 });
+  await search();
+}
+
+const dayCount = () => { const [y, m] = st.month.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+
+// Ausschnitt vom Namen bis zum Ende der Zeile, damit man die richtige Person erkennt
+function strip(source, { box, corners }) {
+  const x = Math.max(0, box.x - box.h), y = Math.max(0, Math.min(corners[0].y, corners[1].y) - box.h / 2);
+  const w = Math.min(source.width, corners[1].x + box.h) - x, h = Math.max(corners[2].y, corners[3].y) - y + box.h / 2;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w); c.height = Math.round(h);
+  c.getContext('2d').drawImage(source, x, y, w, h, 0, 0, c.width, c.height);
+  return c.toDataURL();
+}
+
+function show(i) {
+  st.match = i;
+  st.points = st.matches[i].corners.map((p) => ({ ...p }));
+}
+
+async function search() {
+  const sheet = st;
+  const name = (app.data.settings.scanName || '').trim();
+  Object.assign(sheet, { matches: null, notFound: '', searching: false, points: [] });
+  if (!sheet.image || !app.P.isAndroid) return app.redraw();
+  if (!name) { sheet.notFound = 'Trag oben deinen Namen ein, dann sucht die App deine Zeile selbst.'; return app.redraw(); }
+  sheet.searching = true;
+  app.redraw();
+  const run = (sheet.run = (sheet.run || 0) + 1);
+  let found = null;
+  try { found = await app.F.findRows(sheet.image, name, dayCount(), app.P.recognizePage); } catch (e) { console.warn(e); }
+  if (st !== sheet || sheet.run !== run) return;
+  sheet.searching = false;
+  if (found?.rows.length) {
+    sheet.matches = found.rows.map((r) => ({ ...r, strip: strip(sheet.image, r) }));
+    show(0);
+  } else {
+    sheet.notFound = found?.names
+      ? 'Name gefunden, aber die Linien der Zeile nicht. Tippe die vier Ecken selbst an oder mach ein geraderes Foto.'
+      : `„${name}“ wurde auf dem Foto nicht gefunden. Prüfe die Schreibweise oder tippe die vier Ecken selbst an.`;
+  }
   app.redraw();
 }
 
@@ -137,14 +182,16 @@ export const scanActions = {
     const after = document.querySelector('#scanbox');
     [after.scrollLeft, after.scrollTop] = scroll;
   },
-  scanreset: () => { st.points = []; app.redraw(); },
+  scanreset: () => { st.points = []; st.matches = null; app.redraw(); },
+  scannext: () => { show((st.match + 1) % st.matches.length); app.redraw(); },
   scanread: async () => { await read(); app.redraw(); },
   scanback: () => { st.rows = null; app.redraw(); },
   scanapply: apply,
 };
 
 export const scanChanges = {
-  scanmonth: (el) => { if (el.value) st.month = el.value; },
+  scanmonth: async (el) => { if (!el.value) return; st.month = el.value; if (st.image) await search(); },
+  scanname: async (el) => { app.change(() => (app.data.settings.scanName = el.value.trim())); if (st.image) await search(); },
   scanzoom: (el) => { st.zoom = Number(el.value); app.redraw(); },
   scancode: (el) => {
     const r = st.rows[Number(el.dataset.v)];

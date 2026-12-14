@@ -255,10 +255,19 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void recognize(int id, String dataUrls) {
+            ocr(id, () -> Ocr.read(dataUrls).toString());
+        }
+
+        @JavascriptInterface
+        public void recognizePage(int id, String dataUrl) {
+            ocr(id, () -> Ocr.page(dataUrl).toString());
+        }
+
+        private void ocr(int id, java.util.concurrent.Callable<String> work) {
             new Thread(() -> {
                 String result;
                 try {
-                    result = Ocr.read(dataUrls).toString();
+                    result = work.call();
                 } catch (Throwable e) { // auch fehlende Bibliothek: dann liest nur das eigene Verfahren
                     android.util.Log.w("Dienstkalender", "Texterkennung", e);
                     result = "null";
