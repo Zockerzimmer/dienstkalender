@@ -24,17 +24,28 @@ Der Server läuft unter `https://dienstkalender.jesuheim.workers.dev` (Datenbank
 
 In der App unter **Mehr → Konto & Teilen** E-Mail und Passwort eingeben und ein Konto anlegen. Dafür braucht es einmalig das Einladungswort, das du vom Betreiber bekommst.
 
-**Das Passwort gut aufheben.** Es kann nicht zurückgesetzt werden, weil nur damit die Daten entschlüsselt werden können.
+**Wiederherstellungscode aufschreiben.** Gleich nach „Konto anlegen“ zeigt die App einmal einen Code. Auf Papier notieren und gut aufheben. Wer das Passwort vergisst, kommt nur damit wieder an die Daten: **Konto & Teilen → Passwort vergessen?** (vor dem Anmelden). Ohne Passwort und ohne Code sind die Online-Daten verloren. Bestehende Konten erstellen den Code unter **Mehr → Konto & Teilen**. Wird ein neuer Code erzeugt, gilt der alte nicht mehr.
 
 **App weitergeben:** Unter **Mehr → App weitergeben** verschickst du Download-Link und Einladungswort in einer Nachricht (das Wort nur, wenn du angemeldet bist).
 
-Kolleginnen installieren dieselbe App und fügen den erhaltenen Code unter **Mehr → Pläne von anderen** ein. Sie brauchen dafür kein Konto.
+Kolleginnen installieren dieselbe App und fügen den erhaltenen Code unter **Mehr → Pläne von anderen** ein. Sie brauchen dafür kein Konto. Der erhaltene Plan steht dann gleich auf der Startseite mit „Heute“ und „Morgen“.
+
+**Einzelne Termine für die Familie:** Beim Termin oder Geburtstag die Sichtbarkeit „Familie“ wählen und beim Code „Einträge mit Familie“ ankreuzen. ToDos und private Einträge sieht nie jemand anderes.
 
 ## 5. Dienstplan fotografieren (Testversion)
 1. Plan möglichst gerade, scharf und gut beleuchtet fotografieren.
-2. Monat wählen, dann die vier Ecken **der eigenen Zeile** antippen (Zelle 1. bis Zelle letzter Tag).
-3. **Jede** Zeile in der Vorschau mit dem Ausdruck vergleichen, erst dann **Übernehmen**.
+2. Einmal **deinen Namen** eintragen, so wie er im Plan steht (Nachname genügt, wenn er nur einmal vorkommt). Groß/Klein, Umlaute und Sonderzeichen sind egal. Ändern kannst du ihn auch unter **Mehr**.
+3. Monat wählen und Foto aufnehmen. Die App sucht deine Zeile selbst. Prüfe, dass der gezeigte Name stimmt und der Rahmen vom 1. bis zum letzten Tag reicht. Findet sie nichts, tippe die vier Ecken **der eigenen Zeile** an.
+4. **Jede** Zeile in der Vorschau mit dem Ausdruck vergleichen, erst dann **Übernehmen**.
 
 Zum Lesen nutzt die App ein eigenes Verfahren und zusätzlich Googles Texterkennung (ML Kit) direkt am Handy. Die Fotos verlassen das Handy nicht. Der Dienst zum Versenden von Nutzungsdaten an Google ist nicht eingebunden; garantieren lässt sich für die Google-Bausteine aber nichts.
 
 Mit der Kamera aufgenommene Fotos landen in der Galerie und zeigen auch die Namen der Kolleginnen.
+
+## 6. Widget für den Startbildschirm
+**Mehr → Widget auf dem Startbildschirm → Widget hinzufügen.** Fragt das Handy nicht nach: Startbildschirm lange drücken → Widgets → Dienstkalender. Das Widget zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Wer einen Plan per Code bekommen hat, kann dort auch diesen wählen; er wird nur beim Öffnen der App aktualisiert („Stand“ zeigt, wann).
+
+**Achtung:** Beim eigenen Plan stehen auch private Termine im Widget, sichtbar für alle, die den Startbildschirm sehen.
+
+## Urlaub
+Urlaub ist überall mit 🌴, dem Wort „Urlaub“ und Streifen dargestellt, unabhängig von der Farbe der Schichtart. Das gilt für alle Schichtarten in der Gruppe „Urlaub“.
