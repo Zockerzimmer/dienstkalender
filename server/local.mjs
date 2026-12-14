@@ -24,6 +24,17 @@ export function d1(file = ':memory:') {
       };
       return st;
     },
+    // wie bei D1: alles oder nichts
+    async batch(statements) {
+      db.exec('BEGIN');
+      try {
+        for (const st of statements) await st.run();
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
   };
 }
 

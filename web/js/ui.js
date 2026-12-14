@@ -445,18 +445,35 @@ async function checkUpdate() {
 // ----- Teilen -----
 function sharingSheet() {
   if (!account) {
-    return ['Konto', `<form id="loginform"><div class="card muted">Einmal anlegen. Deine Daten werden auf deinem Handy verschlüsselt, der Server kann sie nicht lesen. <b>Passwort gut aufheben:</b> Es kann nicht zurückgesetzt werden.</div>
+    return ['Konto', `<form id="loginform"><div class="card muted">Einmal anlegen. Deine Daten werden auf deinem Handy verschlüsselt, der Server kann sie nicht lesen. Beim Anlegen bekommst du einen <b>Wiederherstellungscode</b>. Ohne Passwort und ohne diesen Code sind die Online-Daten verloren.</div>
       <label class="field">Adresse des Servers<input name="server" type="url" required placeholder="https://…" value="${esc(data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER))}"></label>
       <label class="field">E-Mail<input name="email" type="email" required autocomplete="username"></label>
       <label class="field">Passwort (mindestens 10 Zeichen)<input name="password" type="password" minlength="10" required autocomplete="current-password"></label>
       <label class="field">Einladungswort (nur beim Anlegen eines Kontos)<input name="invite" autocomplete="off" autocapitalize="off"></label>
-      <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form>`];
+      <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form><button class="small" data-a="forgot">Passwort vergessen?</button>`];
   }
-  return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button></div></div>
+  return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button><button class="small" data-a="newrecovery">Wiederherstellungscode ${account.recovery ? 'neu' : 'erstellen'}</button></div>${account.recovery ? '' : '<div class="warn">Noch kein Wiederherstellungscode.</div>'}</div>
     <button data-a="invite">App weitergeben (Link und Einladungswort)</button>
     <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Code senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
     <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>`];
 }
+
+const codeSheet = (code) => () => ['Wiederherstellungscode', `<div class="card">Schreib diesen Code auf und heb ihn gut auf. Vergisst du das Passwort, kommst du nur damit wieder an deine Daten. Er wird <b>nur jetzt</b> angezeigt.</div>
+  <div class="card" style="font:700 1.25rem monospace;text-align:center;user-select:all">${esc(code)}</div><button class="primary" data-a="back">Ich habe ihn aufgeschrieben</button>`];
+
+async function makeRecovery() {
+  const code = await S.setupRecovery(account);
+  account.recovery = true;
+  saveAccount();
+  openSheet(codeSheet(code));
+}
+
+const forgotSheet = () => ['Passwort vergessen', `<form id="forgotform">
+  <label class="field">Adresse des Servers<input name="server" type="url" required value="${esc(data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER))}"></label>
+  <label class="field">E-Mail<input name="email" type="email" required autocomplete="username"></label>
+  <label class="field">Wiederherstellungscode<input name="code" required autocomplete="off" autocapitalize="characters"></label>
+  <label class="field">Neues Passwort (mindestens 10 Zeichen)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+  <button class="primary" type="submit">Passwort setzen</button></form>`];
 
 function shareSheet(id) {
   const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false, family: false };
@@ -615,6 +632,11 @@ const actions = {
   syncnow: async () => { await sync(); redraw(); toast('Gesichert.'); },
   logout: () => { account = null; localStorage.removeItem('dk-account'); redraw(); },
   received: () => openSheet(receivedSheet),
+  forgot: () => openSheet(forgotSheet),
+  newrecovery: async () => {
+    if (account.recovery && !confirm('Neuen Code erzeugen? Der bisherige gilt dann nicht mehr.')) return;
+    await makeRecovery();
+  },
   openreceived: async (el) => {
     const r = data.received[Number(el.dataset.v)];
     let offline = false;
@@ -732,6 +754,20 @@ document.addEventListener('submit', (ev) => {
         saveAccount();
         await sync();
         redraw();
+        if (button?.value === 'register') await makeRecovery();
+      } finally { if (button) button.disabled = false; }
+    }
+    if (form.id === 'forgotform') {
+      const f = Object.fromEntries(new FormData(form));
+      if (button) button.disabled = true;
+      try {
+        account = await S.recover(f.server, f.email, f.code, f.password);
+        data.settings.server = f.server;
+        saveAccount();
+        closeSheet();
+        await sync();
+        redraw();
+        toast('Neues Passwort gesetzt. Dein Code gilt weiter.');
       } finally { if (button) button.disabled = false; }
     }
     if (form.id === 'codeform') {

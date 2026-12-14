@@ -54,6 +54,32 @@ async function handle(request, env) {
     return session(env, user.id);
   }
 
+  // Passwort vergessen: Der Wiederherstellungscode beweist, wem das Konto gehört.
+  // Er verlässt das Handy nie; der Server bekommt nur den daraus abgeleiteten Nachweis.
+  if ((path === '/recover' || path === '/reset') && request.method === 'POST') {
+    const email = String(body.email || '').trim().toLowerCase();
+    const user = await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
+    if (user && user.locked_until > Date.now()) return fail(429, 'Zu viele Versuche. Bitte in 15 Minuten nochmal.');
+    const rec = user && (await db.prepare('SELECT * FROM recovery WHERE user_id = ?').bind(user.id).first());
+    if (!rec || (await sha(rec.salt + String(body.auth || ''))) !== rec.hash) {
+      if (user) await db.prepare('UPDATE users SET fails = ?, locked_until = ? WHERE id = ?').bind(user.fails >= 9 ? 0 : user.fails + 1, user.fails >= 9 ? Date.now() + 900_000 : 0, user.id).run();
+      return fail(401, 'E-Mail oder Wiederherstellungscode falsch');
+    }
+    const row = await db.prepare('SELECT blob, version FROM data WHERE user_id = ?').bind(user.id).first();
+    const version = row?.version || 0;
+    if (path === '/recover') return reply({ key: rec.blob, blob: row?.blob || null, version });
+    if (!/^[\w-]{43}$/.test(String(body.newAuth || '')) || !isBlob(body.key) || (row && !isBlob(body.blob))) return fail(400, 'Ungültige Daten');
+    if (body.base !== version) return fail(409, 'Am Server liegt ein neuerer Stand', { version });
+    const salt = rand();
+    await db.batch([
+      db.prepare('UPDATE users SET salt = ?, hash = ?, fails = 0, locked_until = 0 WHERE id = ?').bind(salt, await sha(salt + body.newAuth), user.id),
+      db.prepare('UPDATE recovery SET blob = ? WHERE user_id = ?').bind(body.key, user.id),
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+      ...(row ? [db.prepare('UPDATE data SET blob = ?, version = ? WHERE user_id = ?').bind(body.blob, version + 1, user.id)] : []),
+    ]);
+    return session(env, user.id);
+  }
+
   // Freigaben lesen geht ohne Konto: Kennung ist nicht erratbar, Inhalt verschlüsselt.
   const share = path.match(/^\/share\/([\w-]{22})$/);
   if (share && request.method === 'GET') {
@@ -68,6 +94,13 @@ async function handle(request, env) {
 
   // Angemeldete dürfen das Einladungswort weitergeben
   if (path === '/invite' && request.method === 'GET') return reply({ invite: env.INVITE || '' });
+
+  if (path === '/recovery' && request.method === 'PUT') {
+    if (!/^[\w-]{43}$/.test(String(body.auth || '')) || !isBlob(body.blob)) return fail(400, 'Ungültige Daten');
+    const salt = rand();
+    await db.prepare('INSERT INTO recovery (user_id, salt, hash, blob) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET salt = excluded.salt, hash = excluded.hash, blob = excluded.blob').bind(uid, salt, await sha(salt + body.auth), body.blob).run();
+    return reply({ ok: true });
+  }
 
   if (path === '/data' && request.method === 'GET') {
     const row = await db.prepare('SELECT blob, version FROM data WHERE user_id = ?').bind(uid).first();
@@ -95,7 +128,7 @@ async function handle(request, env) {
     }
   }
   if (path === '/account' && request.method === 'DELETE') {
-    for (const t of ['shares', 'data', 'sessions']) await db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
+    for (const t of ['shares', 'data', 'sessions', 'recovery']) await db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
     await db.prepare('DELETE FROM users WHERE id = ?').bind(uid).run();
     return reply({ ok: true });
   }

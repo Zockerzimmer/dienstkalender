@@ -165,3 +165,28 @@ test('Laufender Nachtdienst von gestern', () => {
   assert.equal(C.runningNight(plan, new Date(2026, 11, 15, 6, 30)).id, 'n');
   assert.equal(C.runningNight(plan, new Date(2026, 11, 15, 7, 30)), null);
 });
+
+test('Server: Passwort mit dem Wiederherstellungscode neu setzen', async (t) => {
+  const server = start(8798);
+  t.after(() => server.close());
+  await new Promise((r) => server.once('listening', r));
+  const url = 'http://localhost:8798';
+  const me = await S.signIn(url, 'r@example.test', 'altes-passwort-1', true);
+  await S.api(url, '/data', { method: 'PUT', token: me.token, body: { base: 0, blob: await S.seal({ geheim: 'Dienstplan' }, me.key) } });
+  const code = await S.setupRecovery(me);
+  assert.match(code, /^([A-Z2-9]{4}-){5}[A-Z2-9]{4}$/);
+  await assert.rejects(S.recover(url, 'r@example.test', 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA', 'neues-passwort-1'), /falsch/);
+  await assert.rejects(S.recover(url, 'niemand@example.test', code, 'neues-passwort-1'), /falsch/);
+
+  const after = await S.recover(url, 'R@example.test', code.toLowerCase().replace(/-/g, ' '), 'neues-passwort-1');
+  await assert.rejects(S.api(url, '/data', { token: me.token }), /anmelden/);
+  await assert.rejects(S.signIn(url, 'r@example.test', 'altes-passwort-1', false), /falsch/);
+  const again = await S.signIn(url, 'r@example.test', 'neues-passwort-1', false);
+  assert.equal(again.key, after.key);
+  assert.deepEqual(await S.open((await S.api(url, '/data', { token: again.token })).blob, again.key), { geheim: 'Dienstplan' });
+  // derselbe Code gilt weiter
+  await S.recover(url, 'r@example.test', code, 'drittes-passwort-1');
+
+  for (let i = 0; i < 10; i++) await assert.rejects(S.recover(url, 'r@example.test', 'BBBB-BBBB-BBBB-BBBB-BBBB-BBBB', 'x'.repeat(12)));
+  await assert.rejects(S.recover(url, 'r@example.test', code, 'viertes-passwort'), /Zu viele/);
+});

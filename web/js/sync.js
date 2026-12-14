@@ -7,9 +7,9 @@ export const b64 = (buf) => { const u = new Uint8Array(buf); let s = ''; for (le
 export const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
-export async function deriveKeys(email, password) {
+export async function deriveKeys(email, password, salt = 'dienstkalender:') {
   const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('dienstkalender:' + email.trim().toLowerCase()), iterations: 600000 }, base, 512));
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt + email.trim().toLowerCase()), iterations: 600000 }, base, 512));
   return { auth: b64(bits.slice(0, 32)), key: b64(bits.slice(32)) };
 }
 
@@ -57,4 +57,37 @@ export async function signIn(server, email, password, isNew, invite) {
   const { auth, key } = await deriveKeys(email, password);
   const { token } = await api(server, isNew ? '/register' : '/login', { method: 'POST', body: { email: email.trim().toLowerCase(), auth, invite: isNew ? invite : undefined } });
   return { server, email: email.trim().toLowerCase(), token, key };
+}
+
+// ---------- Wiederherstellungscode ----------
+// Ein zufälliger Code (119 Bit), mit dem sich der Datenschlüssel zurückholen lässt.
+const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export function newRecoveryCode() {
+  let s = '';
+  while (s.length < 24) { const [n] = random(1); if (n < 248) s += LETTERS[n % 31]; } // ohne Schieflage
+  return s.match(/.{4}/g).join('-');
+}
+const plainCode = (code) => String(code).toUpperCase().replace(/[^A-Z0-9]/g, '');
+const recoveryKeys = (email, code) => deriveKeys(email, plainCode(code), 'dienstkalender-recovery:');
+
+export async function setupRecovery(account) {
+  const code = newRecoveryCode();
+  const r = await recoveryKeys(account.email, code);
+  await api(account.server, '/recovery', { method: 'PUT', token: account.token, body: { auth: r.auth, blob: await seal({ key: account.key }, r.key) } });
+  return code;
+}
+
+// Neues Passwort setzen: Daten mit dem alten Schlüssel öffnen und mit dem neuen verschließen.
+export async function recover(server, email, code, password) {
+  email = email.trim().toLowerCase();
+  const r = await recoveryKeys(email, code);
+  const got = await api(server, '/recover', { method: 'POST', body: { email, auth: r.auth } });
+  const old = (await open(got.key, r.key)).key;
+  const next = await deriveKeys(email, password);
+  const { token } = await api(server, '/reset', { method: 'POST', body: {
+    email, auth: r.auth, newAuth: next.auth, base: got.version,
+    blob: got.blob ? await seal(await open(got.blob, old), next.key) : null,
+    key: await seal({ key: next.key }, r.key),
+  } });
+  return { server, email, token, key: next.key, recovery: true };
 }
