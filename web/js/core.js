@@ -345,6 +345,21 @@ export function ownPlan(data, from = today(), count = 45) {
   return { types: data.types, days, items };
 }
 
+// Fertige Tagesliste für das Widget, aus dem eigenen oder einem erhaltenen Plan
+export function widgetData(plan, title, stamp = 0, from = today(), count = 45) {
+  const days = [];
+  for (let i = 0; i < count; i++) {
+    const date = addDays(from, i);
+    const { shifts, items } = planDay(plan, date);
+    days.push({
+      d: date,
+      s: shifts.map((t) => ({ k: t.short || t.name, n: t.name, t: t.start && t.start !== t.end ? `${t.start}–${t.end}` : '', c: t.color, f: t.textColor })),
+      i: items.map((x) => `${x.kind === 'birthday' ? '🎂 ' : ''}${x.time ? x.time + ' ' : ''}${x.title}`),
+    });
+  }
+  return { title, stamp, days };
+}
+
 // ---------- Zusammenführen zweier Stände (zwei Geräte) ----------
 
 export function merge(local, remote) {

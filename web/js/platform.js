@@ -8,6 +8,8 @@ export function save(data) {
   if (A) A.save(s); else localStorage.setItem('dienstkalender', s);
 }
 export const setAlarms = (list) => A?.setAlarms(JSON.stringify(list));
+export const setWidget = (plan) => A?.setWidget?.(JSON.stringify(plan));
+export const pinWidget = () => !!A?.pinWidget?.();
 export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
 export const openSetting = (which) => A?.openSetting(which);
 export const testAlarm = () => A?.testAlarm();

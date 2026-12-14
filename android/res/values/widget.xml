@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#F7F8FA</color>
+    <color name="widget_text">#16181C</color>
+    <color name="widget_muted">#5F6672</color>
+    <string name="widget_name">Dienstplan</string>
+    <string name="widget_desc">Die nächsten Tage mit Diensten und Terminen</string>
+    <string name="widget_empty">Öffne die App, damit das Widget deinen Plan bekommt.</string>
+</resources>

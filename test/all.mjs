@@ -221,3 +221,19 @@ test('Name im Plan: zusammengeklebt oder mit Lesefehler', async () => {
   assert.equal(F.findName(at('BERGERThomas', 10), 'Berger').length, 1);
   assert.equal(F.findName(at('HOLZ. Ana', 10), 'Anna Holz').length, 1);
 });
+
+test('Widget: Dienste, Termine und Geburtstage, nie ToDos', () => {
+  const data = C.emptyData();
+  data.types.push({ id: 't', name: 'Nachtdienst', short: 'N', group: 'dienst', start: '19:00', end: '07:00', color: '#112233', textColor: '#ffffff' });
+  data.days['2026-12-01'] = { entries: [{ id: 'e', type: 't' }] };
+  const item = (id, kind, title, extra) => (data.items[id] = { id, kind, title, date: '2026-12-02', repeat: 'none', ...extra });
+  item('a', 'event', 'Zahnarzt', { time: '10:00', private: true });
+  item('b', 'birthday', 'Oma');
+  item('c', 'todo', 'Geheim');
+  const w = C.widgetData(C.ownPlan(data, '2026-12-01'), 'Mein Dienst', 0, '2026-12-01');
+  assert.equal(w.days.length, 45);
+  assert.deepEqual(w.days[0].s, [{ k: 'N', n: 'Nachtdienst', t: '19:00–07:00', c: '#112233', f: '#ffffff' }]);
+  assert.equal(w.days[1].i.length, 2);
+  assert.ok(w.days[1].i.includes('10:00 Zahnarzt'));
+  assert.ok(!JSON.stringify(w).includes('Geheim'));
+});

@@ -39,7 +39,7 @@ function persist() {
   data.updated = Date.now();
   try { P.save(data); } catch { toast('Speichern fehlgeschlagen!'); }
   clearTimeout(pendingAlarm);
-  pendingAlarm = setTimeout(() => P.setAlarms(C.upcomingAlarms(data)), 300);
+  pendingAlarm = setTimeout(plan, 300);
   clearTimeout(pendingSync);
   if (account) pendingSync = setTimeout(() => sync().catch((e) => console.warn(e)), 2500);
 }
@@ -63,13 +63,34 @@ function toast(msg) {
 // ---------- Konto und Freigaben ----------
 const saveAccount = () => localStorage.setItem('dk-account', JSON.stringify(account));
 
+// Welcher Plan steht im Widget? null = der eigene. Gilt nur für dieses Gerät.
+function widgetPlan() {
+  const chosen = localStorage.getItem('dk-widget');
+  if (chosen === 'own') return null;
+  return data.received.find((r) => r.code === chosen) || (!data.types.length && data.received[0]) || null;
+}
+
+function updateWidget() {
+  const r = widgetPlan();
+  const name = r?.cache?.owner || r?.name || 'Plan';
+  P.setWidget(!r ? C.widgetData(C.ownPlan(data), 'Mein Dienst')
+    : r.gone || !r.cache ? { title: name, gone: r.gone, days: [] }
+      : C.widgetData(r.cache, name, r.cache.updated));
+}
+
+// Wecker und Widget auf den aktuellen Stand bringen
+function plan() {
+  P.setAlarms(C.upcomingAlarms(data));
+  updateWidget();
+}
+
 async function sync() {
   if (!account) return;
   const remote = await S.api(account.server, '/data', { token: account.token });
   if (remote.blob && remote.version !== account.version) {
     data = C.merge(data, await S.open(remote.blob, account.key));
     P.save(data);
-    P.setAlarms(C.upcomingAlarms(data));
+    plan();
     render();
   }
   const res = await S.api(account.server, '/data', { method: 'PUT', token: account.token, body: { base: remote.version, blob: await S.seal(data, account.key) } });
@@ -89,7 +110,9 @@ async function fetchReceived(r) {
   const res = await S.api(code.server, '/share/' + code.id);
   r.cache = await S.open(res.blob, code.key);
   r.fetched = Date.now();
+  r.gone = false;
   P.save(data);
+  updateWidget();
   return r.cache;
 }
 
@@ -162,7 +185,7 @@ async function refreshReceived() {
   for (const r of data.received) {
     if (Date.now() - (r.fetched || 0) < 900_000) continue;
     try { await fetchReceived(r); r.gone = false; changed = true; }
-    catch (e) { if (e.status === 404) { r.gone = true; changed = true; } }
+    catch (e) { if (e.status === 404) { r.gone = true; changed = true; P.save(data); updateWidget(); } }
   }
   if (changed) { P.save(data); if (tab === 'heute' && !sheetStack.length) render(); }
 }
@@ -264,6 +287,7 @@ function renderMore() {
     + card('sharing', 'Konto & Teilen', account ? `Angemeldet als ${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, Sicherung online, Codes vergeben')
     + card('received', 'Pläne von anderen', `${data.received.length} erhaltene Codes`)
     + (P.isAndroid ? card('alarmsetup', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi') : '')
+    + (P.isAndroid ? `<div class="card"><b>Widget auf dem Startbildschirm</b>${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : '<div class="muted">Die nächsten Tage mit Diensten und Terminen.</div>'}<div class="row" style="margin-top:.5rem"><button class="small primary" data-a="pinwidget">Widget hinzufügen</button></div></div>` : '')
     + card('import', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen')
     + card('backup', 'Sicherung als Datei', 'Speichern oder wiederherstellen')
     + `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>`
@@ -635,6 +659,11 @@ const actions = {
   logout: () => { account = null; localStorage.removeItem('dk-account'); redraw(); },
   received: () => openSheet(receivedSheet),
   forgot: () => openSheet(forgotSheet),
+  pinwidget: () => {
+    updateWidget();
+    const how = 'Sonst: Startbildschirm lange drücken → Widgets → Dienstkalender.';
+    toast(P.pinWidget() ? `Bestätige die Nachfrage. ${how}` : how);
+  },
   newrecovery: async () => {
     if (account.recovery && !confirm('Neuen Code erzeugen? Der bisherige gilt dann nicht mehr.')) return;
     await makeRecovery();
@@ -702,6 +731,7 @@ const changes = {
   from: (el) => { period.from = el.value; render(); },
   to: (el) => { period.to = el.value; render(); },
   soll: (el) => { data.settings.soll ||= {}; data.settings.soll[month] = el.value === '' ? undefined : Number(el.value); persist(); render(); },
+  widgetplan: (el) => { localStorage.setItem('dk-widget', el.value); updateWidget(); },
   ownname: (el) => { data.settings.scanName = el.value.trim(); persist(); },
   font: (el) => { data.settings.fontScale = Number(el.value); persist(); render(); },
   labels: (el) => change(() => (data.taskLabels = el.value.split('\n').map((l) => l.trim()).filter(Boolean))),
@@ -786,10 +816,10 @@ document.addEventListener('submit', (ev) => {
 
 // Zurück-Taste von Android
 window.onAndroidBack = () => { if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); P.setAlarms(C.upcomingAlarms(data)); if (account) sync().catch(() => {}); refreshReceived(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); plan(); if (account) sync().catch(() => {}); refreshReceived(); } });
 
 render();
-P.setAlarms(C.upcomingAlarms(data));
+plan();
 if (account) sync().catch((e) => console.warn(e));
 checkUpdate().catch(() => {}); // ohne Netz einfach kein Hinweis
 refreshReceived();

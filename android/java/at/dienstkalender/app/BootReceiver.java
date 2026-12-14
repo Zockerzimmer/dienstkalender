@@ -8,5 +8,6 @@ public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent in) {
         Alarms.reschedule(c);
+        Widget.updateAll(c);
     }
 }

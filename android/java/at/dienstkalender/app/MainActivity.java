@@ -243,6 +243,19 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setWidget(String json) {
+            Widget.store(MainActivity.this, json);
+        }
+
+        /** Fragt den Startbildschirm, ob er das Widget ablegen soll; false, wenn er das nicht kann. */
+        @JavascriptInterface
+        public boolean pinWidget() {
+            android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(MainActivity.this);
+            return m.isRequestPinAppWidgetSupported()
+                    && m.requestPinAppWidget(new android.content.ComponentName(MainActivity.this, Widget.class), null, null);
+        }
+
+        @JavascriptInterface
         public int version() throws Exception {
             return (int) getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
         }
