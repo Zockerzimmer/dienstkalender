@@ -29,7 +29,7 @@ Invoke-Tool "$jdk\bin\jar.exe" uf "$out\base.apk" -C "$out\apk" assets
 Invoke-Tool "$bt\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
 
 # Signaturschlüssel einmal erzeugen und aufheben: Ohne ihn sind keine Updates möglich.
-$keys = "$here\keys"
+$keys = "$env:USERPROFILE\Android\dienstkalender-keys"   # dauerhaft, außerhalb des Projekts
 if (-not (Test-Path "$keys\release.jks")) {
     New-Item -ItemType Directory -Force $keys | Out-Null
     $bytes = New-Object byte[] 24

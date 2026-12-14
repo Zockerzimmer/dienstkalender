@@ -26,6 +26,8 @@ In der App unter **Mehr → Konto & Freigaben** E-Mail und Passwort eingeben und
 
 **Das Passwort gut aufheben.** Es kann nicht zurückgesetzt werden, weil nur damit die Daten entschlüsselt werden können.
 
+**App weitergeben:** Unter **Mehr → App weitergeben** verschickst du Download-Link und Einladungswort in einer Nachricht (das Wort nur, wenn du angemeldet bist).
+
 Kolleginnen installieren dieselbe App und fügen den erhaltenen Code unter **Mehr → Pläne von anderen** ein. Sie brauchen dafür kein Konto.
 
 ## 5. Dienstplan fotografieren (Testversion)

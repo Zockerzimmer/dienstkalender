@@ -229,6 +229,7 @@ function renderMore() {
   $('#view').innerHTML = card('types', 'Schichtarten & Wecker', `${data.types.length} Arten: Zeiten, Pausen, Wecker, Farben`)
     + card('labels', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', ')))
     + card('scan', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen (Testversion)')
+    + card('invite', 'App weitergeben', account ? 'Download-Link und Einladungswort senden' : 'Download-Link senden')
     + card('sharing', 'Konto & Teilen', account ? `Angemeldet als ${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, Sicherung online, Codes vergeben')
     + card('received', 'Pläne von anderen', `${data.received.length} erhaltene Codes`)
     + (P.isAndroid ? card('alarmsetup', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi') : '')
@@ -422,6 +423,7 @@ function sharingSheet() {
       <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form>`];
   }
   return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button></div></div>
+    <button data-a="invite">App weitergeben (Link und Einladungswort)</button>
     <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Code senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
     <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>`];
 }
@@ -624,6 +626,15 @@ const actions = {
   setting: (el) => P.openSetting(el.dataset.v),
   testalarm: () => { P.testAlarm(); toast('Testwecker in 1 Minute.'); },
   getupdate: () => P.openUrl(update),
+  invite: async () => {
+    let text = 'Dienstkalender – die App für den Dienstplan (Android)\n\n1. Herunterladen: https://github.com/' + REPO + '/releases/latest\n2. Die Datei Dienstkalender.apk antippen und die Installation aus dieser Quelle erlauben';
+    if (account) {
+      const { invite } = await S.api(account.server, '/invite', { token: account.token });
+      if (invite) text += '\n3. Für ein eigenes Konto: Mehr → Konto & Freigaben\nEinladungswort: ' + invite;
+    }
+    await P.shareText(text);
+    if (!P.isAndroid) toast('Text kopiert.');
+  },
 };
 
 function starterTypes() {
@@ -686,7 +697,7 @@ document.addEventListener('submit', (ev) => {
       const f = Object.fromEntries(new FormData(form));
       if (button) button.disabled = true;
       try {
-        account = await S.signIn(f.server, f.email, f.password, button?.value === 'register', f.invite);
+        account = await S.signIn(f.server, f.email, f.password, button?.value === 'register', (f.invite.match(/Einladungswort:\s*(\S+)/)?.[1] || f.invite).trim()); // auch die ganze Nachricht darf eingefügt werden
         data.settings.server = f.server;
         saveAccount();
         await sync();

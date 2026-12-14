@@ -139,3 +139,11 @@ test('Server: neue Konten nur mit Einladungswort', async () => {
   assert.equal((await register('falsch')).status, 403);
   assert.equal((await register(undefined)).status, 403);
 });
+
+test('Server: Einladungswort sehen nur Angemeldete', async () => {
+  const { default: worker } = await import('../server/worker.js');
+  const DB = { prepare: () => ({ bind: () => ({ first: async () => ({ user_id: 1 }) }) }) };
+  const ask = (headers) => worker.fetch(new Request('http://x/api/invite', { headers }), { DB, INVITE: 'geheim' });
+  assert.equal((await ask({})).status, 401);
+  assert.deepEqual(await (await ask({ authorization: 'Bearer t' })).json(), { invite: 'geheim' });
+});

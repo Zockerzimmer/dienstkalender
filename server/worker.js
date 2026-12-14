@@ -66,6 +66,9 @@ async function handle(request, env) {
   if (!who) return fail(401, 'Bitte neu anmelden');
   const uid = who.user_id;
 
+  // Angemeldete dürfen das Einladungswort weitergeben
+  if (path === '/invite' && request.method === 'GET') return reply({ invite: env.INVITE || '' });
+
   if (path === '/data' && request.method === 'GET') {
     const row = await db.prepare('SELECT blob, version FROM data WHERE user_id = ?').bind(uid).first();
     return reply(row || { blob: null, version: 0 });
