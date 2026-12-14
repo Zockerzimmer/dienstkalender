@@ -8,8 +8,16 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <application android:label="Dienstkalender" android:icon="@drawable/icon" android:allowBackup="true"
+    <application android:extractNativeLibs="true" android:label="Dienstkalender" android:icon="@drawable/icon" android:allowBackup="true"
         android:theme="@style/App" android:usesCleartextTraffic="false">
+        <!-- Googles Texterkennung (ML Kit); der Versand-Dienst für Nutzungsdaten ist absichtlich nicht eingetragen -->
+        <meta-data android:name="com.google.android.gms.version" android:value="@integer/google_play_services_version"/>
+    <provider android:name="com.google.mlkit.common.internal.MlKitInitProvider" android:authorities="at.dienstkalender.app.mlkitinitprovider" android:exported="false" android:initOrder="99"/>
+    <service android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService" android:exported="false" android:directBootAware="true">
+        <meta-data android:name="com.google.firebase.components:com.google.mlkit.vision.text.internal.TextRegistrar" android:value="com.google.firebase.components.ComponentRegistrar"/>
+        <meta-data android:name="com.google.firebase.components:com.google.mlkit.vision.common.internal.VisionCommonRegistrar" android:value="com.google.firebase.components.ComponentRegistrar"/>
+        <meta-data android:name="com.google.firebase.components:com.google.mlkit.common.internal.CommonComponentRegistrar" android:value="com.google.firebase.components.ComponentRegistrar"/>
+    </service>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
             android:windowSoftInputMode="adjustResize">

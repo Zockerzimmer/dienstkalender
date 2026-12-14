@@ -35,4 +35,6 @@ Kolleginnen installieren dieselbe App und fügen den erhaltenen Code unter **Meh
 2. Monat wählen, dann die vier Ecken **der eigenen Zeile** antippen (Zelle 1. bis Zelle letzter Tag).
 3. **Jede** Zeile in der Vorschau mit dem Ausdruck vergleichen, erst dann **Übernehmen**.
 
+Zum Lesen nutzt die App ein eigenes Verfahren und zusätzlich Googles Texterkennung (ML Kit) direkt am Handy. Die Fotos verlassen das Handy nicht. Der Dienst zum Versenden von Nutzungsdaten an Google ist nicht eingebunden; garantieren lässt sich für die Google-Bausteine aber nichts.
+
 Mit der Kamera aufgenommene Fotos landen in der Galerie und zeigen auch die Namen der Kolleginnen.

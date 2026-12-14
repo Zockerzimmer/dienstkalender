@@ -16,16 +16,44 @@ function Invoke-Tool { param($exe) & $exe @args; if ($LASTEXITCODE -ne 0) { thro
 
 # Versionsnummer steigt mit jedem Bau, damit Updates installiert werden können
 $code = [int]((Get-Date) - (Get-Date '2026-01-01')).TotalMinutes
+# Bibliotheken der Texterkennung (Liste mit Prüfsummen in mlkit.txt); fehlende werden geladen
+$libs = "$env:USERPROFILE\Android\dienstkalender-libs"
+New-Item -ItemType Directory -Force $libs, "$out\ex", "$out\libres", "$out\apk\lib\arm64-v8a", "$out\apk\assets" | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$jars = @(); $packages = @(); $libres = @()
+foreach ($line in Get-Content "$here\mlkit.txt" | Where-Object { $_ -and $_ -notmatch '^#' }) {
+    $hash, $url = $line -split '\s+'
+    $file = "$libs\$($url.Split('/')[-1])"
+    if (-not (Test-Path $file)) { Invoke-WebRequest $url -OutFile $file -UseBasicParsing }
+    if ((Get-FileHash $file).Hash -ne $hash) { throw "Prüfsumme falsch: $file" }
+    if ($file.EndsWith('.jar')) { $jars += $file; continue }
+    $name = [IO.Path]::GetFileNameWithoutExtension($file)
+    $dir = "$out\ex\$name"
+    [IO.Compression.ZipFile]::ExtractToDirectory($file, $dir)
+    if ((Test-Path "$dir\classes.jar") -and (Get-Item "$dir\classes.jar").Length -gt 100) { $jars += "$dir\classes.jar" }
+    if (Test-Path "$dir\libs") { $jars += @(Get-ChildItem "$dir\libs\*.jar" | ForEach-Object FullName) }
+    if (Test-Path "$dir\jni\arm64-v8a") { Copy-Item "$dir\jni\arm64-v8a\*.so" "$out\apk\lib\arm64-v8a" }
+    if (Test-Path "$dir\assets") { Copy-Item "$dir\assets\*" "$out\apk\assets" -Recurse -Force }
+    if ((Test-Path "$dir\res") -and (Get-ChildItem "$dir\res" -Recurse -File)) {
+        Invoke-Tool "$bt\aapt2.exe" compile --dir "$dir\res" -o "$out\libres\$name.zip"
+        $libres += "$out\libres\$name.zip"
+        $packages += ([xml](Get-Content "$dir\AndroidManifest.xml" -Raw)).manifest.package
+    }
+}
+
 Invoke-Tool "$bt\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"
-Invoke-Tool "$bt\aapt2.exe" link -o "$out\base.apk" -I $android --manifest "$here\AndroidManifest.xml" --java "$out\gen" --min-sdk-version 26 --target-sdk-version 35 --version-code $code --version-name "0.1.$code" "$out\res.zip"
+$overlays = @($libres + "$out\res.zip" | ForEach-Object { '-R'; $_ })
+Invoke-Tool "$bt\aapt2.exe" link -o "$out\base.apk" -I $android --manifest "$here\AndroidManifest.xml" --java "$out\gen" --min-sdk-version 26 --target-sdk-version 35 --version-code $code --version-name "0.1.$code" --auto-add-overlay --extra-packages (($packages | Sort-Object -Unique) -join ':') @overlays
 $sources = @(Get-ChildItem "$here\java", "$out\gen" -Recurse -Filter *.java | ForEach-Object FullName)
-Invoke-Tool "$jdk\bin\javac.exe" -encoding UTF-8 -nowarn --release 11 -classpath $android -d "$out\classes" @sources
-$classes = @(Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName)
-Invoke-Tool "$bt\d8.bat" --release --min-api 26 --lib $android --output "$out\dex" @classes
-Invoke-Tool "$jdk\bin\jar.exe" uf "$out\base.apk" -C "$out\dex" classes.dex
+Invoke-Tool "$jdk\bin\javac.exe" -encoding UTF-8 -nowarn --release 11 -classpath (($jars + $android) -join ';') -d "$out\classes" @sources
+Invoke-Tool "$jdk\bin\jar.exe" cf "$out\app.jar" -C "$out\classes" .
+# zu viele Dateien für eine Befehlszeile: als Liste übergeben
+(@('--release', '--min-api', '26', '--lib', $android, '--output', "$out\dex") + $jars + "$out\app.jar") | Set-Content "$out\d8.txt" -Encoding Default
+Invoke-Tool "$bt\d8.bat" "@$out\d8.txt"
+Copy-Item "$out\dex\*.dex" "$out\apk"
 # Die Oberfläche mit jar einpacken: aapt2 schreibt unter Windows Pfade mit "\", die Android nicht findet
-Copy-Item -Recurse "$root\web" "$out\apk\assets"
-Invoke-Tool "$jdk\bin\jar.exe" uf "$out\base.apk" -C "$out\apk" assets
+Copy-Item -Recurse "$root\web\*" "$out\apk\assets" -Force
+Invoke-Tool "$jdk\bin\jar.exe" uf "$out\base.apk" -C "$out\apk" .
 Invoke-Tool "$bt\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
 
 # Signaturschlüssel einmal erzeugen und aufheben: Ohne ihn sind keine Updates möglich.

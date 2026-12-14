@@ -79,16 +79,27 @@ export async function useFile(file) {
   app.redraw();
 }
 
-function read() {
+async function read() {
   const { X, C, data } = app;
+  if (st.busy) return;
   const [y, m] = st.month.split('-').map(Number);
   const count = new Date(y, m, 0).getDate();
   const learned = data.settings.scanTemplates || [];
-  const list = X.templates([...new Set([...X.ROSTER_CODES, ...data.types.map((t) => t.short)])], learned);
+  const codes = [...new Set([...X.ROSTER_CODES, ...data.types.map((t) => t.short)])];
+  const list = X.templates(codes, learned);
   const map = data.settings.scanMap || {};
+  const sheet = st;
+  sheet.busy = true;
+  let texts = null;
+  if (app.P.isAndroid) {
+    app.toast('Lese die Zeile …');
+    texts = await app.P.recognize(X.ocrImages(sheet.image, sheet.points, count));
+  }
+  sheet.busy = false;
+  if (st !== sheet) return;
   st.rows = X.cutCells(st.image, st.points, count).map((gray, i) => {
     const f = X.features(gray);
-    const res = X.classify(f, list);
+    const res = X.combine(X.classify(f, list), texts?.[i], codes);
     return { date: C.addDays(st.month + '-01', i), img: X.cellImage(gray), f, code: res.code, sure: res.sure, type: res.code in map ? map[res.code] : X.defaultType(res.code, data.types), confirmed: res.sure };
   });
 }
@@ -127,7 +138,7 @@ export const scanActions = {
     [after.scrollLeft, after.scrollTop] = scroll;
   },
   scanreset: () => { st.points = []; app.redraw(); },
-  scanread: () => { read(); app.redraw(); },
+  scanread: async () => { await read(); app.redraw(); },
   scanback: () => { st.rows = null; app.redraw(); },
   scanapply: apply,
 };

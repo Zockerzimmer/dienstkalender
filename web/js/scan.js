@@ -38,6 +38,43 @@ function sample(img, x, y) {
   return (lum(x0, y0) * (1 - fx) + lum(x0 + 1, y0) * fx) * (1 - fy) + (lum(x0, y0 + 1) * (1 - fx) + lum(x0 + 1, y0 + 1) * fx) * fy;
 }
 
+// Vergrößerte Einzelzellen mit weißem Rand für die Texterkennung; so wurde sie auch vermessen.
+export function ocrImages(source, corners, count) {
+  const src = source.getContext('2d').getImageData(0, 0, source.width, source.height);
+  const [a, b, c, d] = corners;
+  const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+  const ratio = (len(a, b) + len(d, c)) / 2 / count / ((len(a, d) + len(b, c)) / 2 || 1);
+  const H = 104, B = 40, TRIM = 0.036; // TRIM: die Trennstriche links und rechts
+  const width = Math.max(40, Math.min(360, Math.round(H * ratio * (1 - 2 * TRIM))));
+  const canvas = document.createElement('canvas');
+  canvas.width = width + 2 * B; canvas.height = H + 2 * B;
+  const ctx = canvas.getContext('2d');
+  return Array.from({ length: count }, (_, n) => {
+    const img = ctx.createImageData(width, H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < width; x++) {
+        const u = (n + TRIM + ((x + 0.5) / width) * (1 - 2 * TRIM)) / count, v = (y + 0.5) / H;
+        const px = (a.x + (b.x - a.x) * u) * (1 - v) + (d.x + (c.x - d.x) * u) * v;
+        const py = (a.y + (b.y - a.y) * u) * (1 - v) + (d.y + (c.y - d.y) * u) * v;
+        const l = sample(src, px - 0.5, py - 0.5);
+        img.data.set([l, l, l, 255], (y * width + x) * 4);
+      }
+    }
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.putImageData(img, B, B);
+    return canvas.toDataURL();
+  });
+}
+
+// Kombination: Nennt die Texterkennung ein bekanntes Kürzel mit mindestens zwei Zeichen, gilt das.
+// Einzelne Zeichen ("U", "/") erkennt sie nicht, dort bleibt das eigene Verfahren.
+export function combine(res, text, codes) {
+  if (text === 'FB') return { code: res.code.startsWith('FB') ? res.code : 'FBn', sure: false };
+  if (!text || text.length < 2 || !codes.includes(text)) return res;
+  // widersprechen sich zwei sichere Ergebnisse, soll man hinschauen
+  return { code: text, sure: !(res.sure && res.code !== text) };
+}
+
 // Schrift freistellen: dunkler (oder auf dunklem Grund heller) als der Zellhintergrund.
 // Zusammenhängende Flecken am Zellrand sind Tabellenlinien und zählen nicht.
 // Liefert ein W×H-Muster oder null für eine leere Zelle.

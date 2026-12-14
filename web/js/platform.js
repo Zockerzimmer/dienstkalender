@@ -14,6 +14,18 @@ export const testAlarm = () => A?.testAlarm();
 export const appVersion = () => A?.version?.() || 0;
 export const openUrl = (url) => A?.openUrl(url);
 
+// Googles Texterkennung: je Bild der gelesene Text; null, wenn es sie hier nicht gibt
+let ocrId = 0;
+export function recognize(images) {
+  if (!A?.recognize) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = ++ocrId;
+    const timer = setTimeout(() => resolve(null), 60000);
+    window.onOcr = (got, texts) => { if (got === id) { clearTimeout(timer); resolve(texts); } };
+    A.recognize(id, JSON.stringify(images));
+  });
+}
+
 export function pickBackup(queries) {
   return new Promise((resolve, reject) => {
     if (!A) return reject(new Error('Die Übernahme aus Shifter geht nur in der Android-App.'));

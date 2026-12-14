@@ -254,6 +254,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void recognize(int id, String dataUrls) {
+            new Thread(() -> {
+                String result;
+                try {
+                    result = Ocr.read(dataUrls).toString();
+                } catch (Throwable e) { // auch fehlende Bibliothek: dann liest nur das eigene Verfahren
+                    android.util.Log.w("Dienstkalender", "Texterkennung", e);
+                    result = "null";
+                }
+                String js = "window.onOcr && window.onOcr(" + id + "," + result + ")";
+                runOnUiThread(() -> web.evaluateJavascript(js, null));
+            }).start();
+        }
+
+        @JavascriptInterface
         public void testAlarm() throws Exception {
             Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("kind", "alarm")
                     .put("at", System.currentTimeMillis() + 60_000).put("title", "Testwecker").put("note", "So sieht die Notiz zum Wecker aus."));
