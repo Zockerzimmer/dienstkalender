@@ -147,3 +147,21 @@ test('Server: Einladungswort sehen nur Angemeldete', async () => {
   assert.equal((await ask({})).status, 401);
   assert.deepEqual(await (await ask({ authorization: 'Bearer t' })).json(), { invite: 'geheim' });
 });
+
+test('Freigabe: „Familie“ nur mit beiden Haken, ToDos und Privates nie', () => {
+  const data = C.emptyData();
+  const item = (id, kind, extra) => (data.items[id] = { id, kind, title: id, date: '2026-12-20', repeat: 'none', private: false, ...extra });
+  item('Arzttermin', 'event', { family: true });
+  item('Geheim', 'event', { private: true, family: true });
+  item('Einkaufen', 'todo', { family: true });
+  item('Ohne', 'event', {});
+  const titles = (cfg) => C.buildShare(data, { name: 'x', groups: [], ...cfg }, '2026-12-01').items.map((i) => i.title);
+  assert.deepEqual(titles({ family: true }), ['Arzttermin']);
+  assert.deepEqual(titles({ workEvents: true, birthdays: true }), []);
+});
+
+test('Laufender Nachtdienst von gestern', () => {
+  const plan = { types: [{ id: 'n', start: '19:00', end: '07:00' }], days: { '2026-12-14': { entries: [{ type: 'n' }] } }, items: [] };
+  assert.equal(C.runningNight(plan, new Date(2026, 11, 15, 6, 30)).id, 'n');
+  assert.equal(C.runningNight(plan, new Date(2026, 11, 15, 7, 30)), null);
+});

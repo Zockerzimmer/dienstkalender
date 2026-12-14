@@ -124,9 +124,11 @@ function renderToday() {
   const alarm = C.upcomingAlarms(data, Date.now(), 14).find((a) => a.kind === 'alarm');
   let html = '';
   if (update) html += `<div class="card">Es gibt eine neue Version der App.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="getupdate">Herunterladen</button></div></div>`;
-  if (!data.types.length) html += `<div class="card">Willkommen! Unter <b>Mehr → Aus Shifter übernehmen</b> holst du deine bisherigen Daten.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="import">Aus Shifter übernehmen</button><button data-a="starter">Leer beginnen</button></div></div>`;
+  html += data.received.map(receivedCard).join('');
+  if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Unter <b>Mehr → Aus Shifter übernehmen</b> holst du deine bisherigen Daten.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="import">Aus Shifter übernehmen</button><button data-a="starter">Leer beginnen</button><button data-a="received">Ich habe einen Code</button></div></div>`;
   if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div></div>`;
-  for (const [d, label] of [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']]) {
+  // Wer nur fremde Pläne ansieht, braucht den leeren eigenen Tag nicht
+  for (const [d, label] of data.types.length || !data.received.length ? [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']] : []) {
     const day = C.getDay(data, d);
     const items = C.itemsBetween(data, d, d);
     html += `<h2>${label}</h2><div class="card">${day.entries.map((e) => entryLine(d, e)).join('')}${items.map((o) => itemLine(o)).join('') || (day.entries.length ? '' : '<span class="muted">Nichts eingetragen.</span>')}
@@ -134,6 +136,34 @@ function renderToday() {
   }
   if (overdue.length) html += `<h2 class="warn">Überfällig (${overdue.length})</h2><div class="card">${overdue.slice(0, 5).map((o) => itemLine(o, { withDate: true })).join('')}<button class="small" data-a="overdue">Alle ansehen und umplanen</button></div>`;
   $('#view').innerHTML = html;
+}
+
+const shiftText = (t) => `${badge(t)} ${esc(t.name)}${t.start && t.start !== t.end ? ` <span class="detail">${esc(t.start)}–${esc(t.end)}</span>` : ''}`;
+
+function receivedCard(r, i) {
+  const plan = r.cache;
+  if (!plan) return '';
+  const now = C.today();
+  const night = C.runningNight(plan, new Date());
+  const line = (date, label) => {
+    const { shifts, items } = C.planDay(plan, date);
+    const parts = [...shifts.map(shiftText), ...items.map((x) => `${x.kind === 'birthday' ? '🎂' : '📌'} ${esc(x.time)} ${esc(x.title)}`)];
+    return `<div class="item"><b style="width:4.5rem">${label}</b><div class="body">${parts.join('<br>') || '<span class="muted">nichts eingetragen</span>'}</div></div>`;
+  };
+  return `<div class="card" data-a="openreceived" data-v="${i}" role="button" tabindex="0"><b>${esc(plan.owner || 'Plan')}</b>
+    ${night ? `<div class="warn">Noch im Dienst bis ${esc(night.end)}</div>` : ''}${line(now, 'Heute')}${line(C.addDays(now, 1), 'Morgen')}
+    <div class="muted">${r.gone ? 'Diese Freigabe wurde gesperrt. ' : ''}Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }))}</div></div>`;
+}
+
+// Erhaltene Pläne im Hintergrund auffrischen, höchstens alle 15 Minuten
+async function refreshReceived() {
+  let changed = false;
+  for (const r of data.received) {
+    if (Date.now() - (r.fetched || 0) < 900_000) continue;
+    try { await fetchReceived(r); r.gone = false; changed = true; }
+    catch (e) { if (e.status === 404) { r.gone = true; changed = true; } }
+  }
+  if (changed) { P.save(data); if (tab === 'heute' && !sheetStack.length) render(); }
 }
 
 function gridDates(m) {
@@ -305,7 +335,7 @@ function itemSheet(id, key, date) {
       <label class="field">Notiz<textarea name="detail" rows="5">${esc(detail)}</textarea></label>
       <div class="row nowrap"><label class="field grow">Datum<input type="date" name="date" value="${occ.date}" required></label><label class="field grow">Uhrzeit<input type="time" name="time" value="${esc(item.time)}"></label></div>
       <label class="field">Wiederholung<select name="repeat">${opts(C.REPEAT, item.repeat)}</select></label>
-      <label class="field">Sichtbarkeit<select name="vis">${opts({ private: 'Privat – wird nie geteilt', work: 'Arbeit – kann geteilt werden', open: 'Geburtstag: darf geteilt werden' }, item.work ? 'work' : item.private === false ? 'open' : 'private')}</select></label>
+      <label class="field">Sichtbarkeit<select name="vis">${opts({ private: 'Privat – wird nie geteilt', family: 'Familie – Termin oder Geburtstag zeigen', work: 'Arbeit – kann geteilt werden', open: 'Geburtstag: darf geteilt werden' }, item.work ? 'work' : item.family ? 'family' : item.private === false ? 'open' : 'private')}</select></label>
       <label class="field">Erinnern um<input type="time" name="rtime" value="${esc(r.time)}"></label>
       <label class="check"><input type="checkbox" name="rbefore" ${r.dayBefore ? 'checked' : ''}>am Vortag</label>
       <label class="check"><input type="checkbox" name="ralarm" ${r.alarm ? 'checked' : ''}>als Wecker klingeln (sonst leise Mitteilung)</label>
@@ -327,7 +357,7 @@ function submitItem(form) {
     // unveränderter Text behält seine Fett-Formatierung
     const detail = old && f.detail.replace(/\r/g, '') === plain_lines(oldDetail) ? oldDetail : f.detail.split(/\r?\n/).map((l) => l.replace(/</g, '&lt;')).join('<br>');
     Object.assign(item, {
-      kind: f.kind, time: f.time, repeat: f.repeat, private: f.vis === 'private', work: f.vis === 'work',
+      kind: f.kind, time: f.time, repeat: f.repeat, private: f.vis === 'private', work: f.vis === 'work', family: f.vis === 'family',
       reminder: f.rtime ? { time: f.rtime, dayBefore: !!f.rbefore, alarm: !!f.ralarm, note: f.rnote } : null,
       updated: Date.now(),
     });
@@ -429,7 +459,7 @@ function sharingSheet() {
 }
 
 function shareSheet(id) {
-  const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false };
+  const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false, family: false };
   return () => {
     const s = draft || data.shares.find((x) => x.id === id);
     const check = (name, label, on, value = '') => `<label class="check"><input type="checkbox" name="${name}" value="${value}" ${on ? 'checked' : ''}>${label}</label>`;
@@ -438,7 +468,7 @@ function shareSheet(id) {
       <label class="field">Für wen? (nur für dich)<input name="name" value="${esc(s.name)}" required placeholder="z. B. Familie"></label>
       <label class="field">Dein Name, den die anderen sehen<input name="ownerName" value="${esc(s.ownerName || data.shares[0]?.ownerName || '')}"></label>
       <h2>Sichtbar ist</h2><div class="card">${Object.entries(C.GROUPS).map(([k, l]) => check('group', l, s.groups.includes(k), k)).join('')}</div>
-      <div class="card">${check('times', 'Uhrzeiten der Dienste', s.times)}${check('tasks', 'Nachtdienst-Aufgaben', s.tasks)}${check('workEvents', 'Termine mit „Arbeit“', s.workEvents)}${check('birthdays', 'freigegebene Geburtstage', s.birthdays)}</div>
+      <div class="card">${check('times', 'Uhrzeiten der Dienste', s.times)}${check('tasks', 'Nachtdienst-Aufgaben', s.tasks)}${check('workEvents', 'Termine mit „Arbeit“', s.workEvents)}${check('birthdays', 'freigegebene Geburtstage', s.birthdays)}${check('family', 'Einträge mit „Familie“', s.family)}</div>
       <div class="muted">Private Termine, ToDos, Notizen und Erinnerungen werden nie geteilt.</div>
       <button class="primary" type="submit">Speichern</button></form>`];
   };
@@ -446,7 +476,7 @@ function shareSheet(id) {
 
 async function submitShare(form) {
   const f = new FormData(form);
-  const s = { ...window.shareDraft, name: f.get('name'), ownerName: f.get('ownerName'), groups: f.getAll('group'), times: f.has('times'), tasks: f.has('tasks'), workEvents: f.has('workEvents'), birthdays: f.has('birthdays') };
+  const s = { ...window.shareDraft, name: f.get('name'), ownerName: f.get('ownerName'), groups: f.getAll('group'), times: f.has('times'), tasks: f.has('tasks'), workEvents: f.has('workEvents'), birthdays: f.has('birthdays'), family: f.has('family') };
   change(() => { data.shares = [...data.shares.filter((x) => x.id !== s.id), s]; });
   closeSheet();
   await publishShare(s);
@@ -717,9 +747,10 @@ document.addEventListener('submit', (ev) => {
 
 // Zurück-Taste von Android
 window.onAndroidBack = () => { if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); P.setAlarms(C.upcomingAlarms(data)); if (account) sync().catch(() => {}); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); P.setAlarms(C.upcomingAlarms(data)); if (account) sync().catch(() => {}); refreshReceived(); } });
 
 render();
 P.setAlarms(C.upcomingAlarms(data));
 if (account) sync().catch((e) => console.warn(e));
 checkUpdate().catch(() => {}); // ohne Netz einfach kein Hinweis
+refreshReceived();

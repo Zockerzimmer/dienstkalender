@@ -307,14 +307,42 @@ export function buildShare(data, cfg, now = today()) {
     if (entries.length) days[date] = { entries };
   }
   const items = [];
-  if (cfg.workEvents || cfg.birthdays) {
+  if (cfg.workEvents || cfg.birthdays || cfg.family) {
     for (const o of itemsBetween(data, from, to)) {
       const work = cfg.workEvents && o.item.kind === 'event' && o.item.work && !o.item.private;
       const bday = cfg.birthdays && o.item.kind === 'birthday' && !o.item.private;
-      if (work || bday) items.push({ date: o.date, time: o.item.time || '', title: o.title, kind: o.item.kind });
+      // „Familie“: je Eintrag und je Code freizugeben; ToDos nie
+      const family = cfg.family && o.item.family && (o.item.kind === 'event' || o.item.kind === 'birthday') && !o.item.private;
+      if (work || bday || family) items.push({ date: o.date, time: o.item.time || '', title: o.title, kind: o.item.kind });
     }
   }
   return { owner: cfg.ownerName || '', label: cfg.name, updated: Date.now(), from, to, types: [...types.values()], days, items };
+}
+
+// Ein Tag aus einem Plan (Ergebnis von buildShare oder ownPlan): Dienste und Termine
+export function planDay(plan, date) {
+  const types = new Map(plan.types.map((t) => [t.id, t]));
+  return {
+    shifts: (plan.days[date]?.entries || []).map((e) => types.get(e.type)).filter(Boolean),
+    items: plan.items.filter((i) => i.date === date),
+  };
+}
+
+// Läuft noch der Nachtdienst von gestern? Dann dessen Schichtart.
+export function runningNight(plan, now) {
+  const hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
+  return planDay(plan, addDays(iso(now), -1)).shifts.find((t) => t.start && t.end && t.end < t.start && hm < t.end) || null;
+}
+
+// Der eigene Plan für Widget: alle Dienste, Termine und Geburtstage, nie ToDos
+export function ownPlan(data, from = today(), count = 45) {
+  const to = addDays(from, count);
+  const days = {};
+  for (const [date, day] of Object.entries(data.days)) if (date >= addDays(from, -1) && date <= to) days[date] = day;
+  const items = itemsBetween(data, from, to)
+    .filter((o) => o.item.kind === 'event' || o.item.kind === 'birthday')
+    .map((o) => ({ date: o.date, time: o.item.time || '', title: o.title, kind: o.item.kind }));
+  return { types: data.types, days, items };
 }
 
 // ---------- Zusammenführen zweier Stände (zwei Geräte) ----------
