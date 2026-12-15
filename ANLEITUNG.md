@@ -1,5 +1,8 @@
 # Dienstkalender: Installieren und einrichten
 
+## 0. Erste Schritte
+Beim ersten Start führt ein kurzer Assistent durch Name, Dienste, Wecker, Konto und Widget. Jeden Schritt kann man überspringen. Wiederholen: **Mehr → Einrichtung wiederholen**.
+
 ## 1. App auf das Handy bringen
 1. Am Handy unter [Releases](https://github.com/Zockerzimmer/dienstkalender/releases/latest) die Datei `Dienstkalender.apk` herunterladen.
 2. Die Datei am Handy antippen und „Aus dieser Quelle installieren“ erlauben. Eine Warnung von Play Protect ist möglich, weil die App nicht aus dem Play Store kommt.
@@ -22,21 +25,26 @@ Die App plant die Wecker 60 Tage im Voraus und erneuert das bei jedem Öffnen. A
 ## 4. Konto anlegen (Server ist eingerichtet)
 Der Server läuft unter `https://dienstkalender.jesuheim.workers.dev` (Datenbank in der EU) und ist in der App schon eingetragen.
 
-In der App unter **Mehr → Konto & Teilen** E-Mail und Passwort eingeben und ein Konto anlegen. Dafür braucht es einmalig das Einladungswort, das du vom Betreiber bekommst.
+In der App unter **Mehr → Konto & Teilen** anmelden, entweder mit **Google** (kein Passwort nötig, sobald der Betreiber es eingerichtet hat) oder mit E-Mail und Passwort. Ein neues Konto braucht einmalig das Einladungswort, das du vom Betreiber bekommst.
+
+**Unterschied:** Bei E-Mail und Passwort kann nur du die Daten lesen (Ende-zu-Ende verschlüsselt). Bei Google liegt der Schlüssel auf dem Server; dafür gibt es nichts zu vergessen und keinen Wiederherstellungscode.
 
 **Wiederherstellungscode aufschreiben.** Gleich nach „Konto anlegen“ zeigt die App einmal einen Code. Auf Papier notieren und gut aufheben. Wer das Passwort vergisst, kommt nur damit wieder an die Daten: **Konto & Teilen → Passwort vergessen?** (vor dem Anmelden). Ohne Passwort und ohne Code sind die Online-Daten verloren. Bestehende Konten erstellen den Code unter **Mehr → Konto & Teilen**. Wird ein neuer Code erzeugt, gilt der alte nicht mehr.
 
 **App weitergeben:** Unter **Mehr → App weitergeben** verschickst du Download-Link und Einladungswort in einer Nachricht (das Wort nur, wenn du angemeldet bist).
 
-Kolleginnen installieren dieselbe App und fügen den erhaltenen Code unter **Mehr → Pläne von anderen** ein. Sie brauchen dafür kein Konto. Der erhaltene Plan steht dann gleich auf der Startseite mit „Heute“ und „Morgen“.
+**Plan teilen:** Unter **Konto & Teilen** bei einem Code **Link senden**. Wer den Link öffnet, sieht den Plan sofort im Browser, ohne App und ohne Konto. Mit installierter App öffnet sich der Plan in der App und der Code wird gemerkt. Mehrere Codes gehen in einen Link („Link mit mehreren Codes“).
+
+Kolleginnen installieren dieselbe App und tippen den Link an (oder fügen Link oder Code unter **Mehr → Pläne von anderen** ein). Sie brauchen dafür kein Konto. Der erhaltene Plan steht dann gleich auf der Startseite mit „Heute“ und „Morgen“.
 
 **Einzelne Termine für die Familie:** Beim Termin oder Geburtstag die Sichtbarkeit „Familie“ wählen und beim Code „Einträge mit Familie“ ankreuzen. ToDos und private Einträge sieht nie jemand anderes.
 
 ## 5. Dienstplan fotografieren (Testversion)
 1. Plan möglichst gerade, scharf und gut beleuchtet fotografieren.
 2. Einmal **deinen Namen** eintragen, so wie er im Plan steht (Nachname genügt, wenn er nur einmal vorkommt). Groß/Klein, Umlaute und Sonderzeichen sind egal. Ändern kannst du ihn auch unter **Mehr**.
-3. Monat wählen und Foto aufnehmen. Die App sucht deine Zeile selbst. Prüfe, dass der gezeigte Name stimmt und der Rahmen vom 1. bis zum letzten Tag reicht. Findet sie nichts, tippe die vier Ecken **der eigenen Zeile** an.
-4. **Jede** Zeile in der Vorschau mit dem Ausdruck vergleichen, erst dann **Übernehmen**.
+3. Foto aufnehmen oder wählen. Die App liest den **Monat** vom Blatt (steht er nicht drauf, wählst du ihn) und sucht deine Zeile über den Namen.
+4. Das Foto lässt sich mit zwei Fingern zoomen und verschieben, auch im **Vollbild**. Der Name ist orange, deine Zeile rot markiert. Die roten Punkte lassen sich ziehen. Findet die App nichts, tippe die vier Ecken **der eigenen Zeile** an.
+5. Darunter steht **deine Zeile vergrößert** mit Namen, Tag und dem erkannten Dienst. Unsichere Tage sind rot umrandet. Vergleiche mit dem Ausdruck, korrigiere einzelne Tage unter „Einzelne Tage ansehen“ und tippe dann **Übernehmen**.
 
 Zum Lesen nutzt die App ein eigenes Verfahren und zusätzlich Googles Texterkennung (ML Kit) direkt am Handy. Die Fotos verlassen das Handy nicht. Der Dienst zum Versenden von Nutzungsdaten an Google ist nicht eingebunden; garantieren lässt sich für die Google-Bausteine aber nichts.
 
@@ -46,6 +54,12 @@ Mit der Kamera aufgenommene Fotos landen in der Galerie und zeigen auch die Name
 **Mehr → Widget auf dem Startbildschirm → Widget hinzufügen.** Fragt das Handy nicht nach: Startbildschirm lange drücken → Widgets → Dienstkalender. Das Widget zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Wer einen Plan per Code bekommen hat, kann dort auch diesen wählen; er wird nur beim Öffnen der App aktualisiert („Stand“ zeigt, wann).
 
 **Achtung:** Beim eigenen Plan stehen auch private Termine im Widget, sichtbar für alle, die den Startbildschirm sehen.
+
+## 7. Plan per WhatsApp senden
+**Mehr → Plan per WhatsApp:** Monat wählen, Empfänger anlegen (Personen mit Handynummer öffnen den Chat direkt, Gruppen wählst du in WhatsApp aus) und **Senden** tippen. WhatsApp öffnet sich mit dem Bild des Plans, du tippst nur noch auf Senden. **Automatisch** senden erlaubt WhatsApp nicht. Ändert sich dein Plan nach dem Senden, meldet die App das auf der Startseite und mit einer Benachrichtigung, und du schickst den neuen Stand mit einem Tipp. Die Empfängerliste bleibt auf diesem Handy.
+
+## 8. Statistik nach Wochen
+Unter **Auswertung** gibt es neben Monat, Jahr und Zeitraum jetzt auch **Woche** (mit Tabelle je Tag, Kalenderwochen im Monat).
 
 ## Urlaub
 Urlaub ist überall mit 🌴, dem Wort „Urlaub“ und Streifen dargestellt, unabhängig von der Farbe der Schichtart. Das gilt für alle Schichtarten in der Gruppe „Urlaub“.
