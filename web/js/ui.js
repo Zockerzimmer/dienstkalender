@@ -5,6 +5,7 @@ import * as X from './scan.js';
 import * as F from './find.js';
 import { scanSheet, scanActions, scanChanges, setupScan } from './scanui.js';
 import { createViewer, exitFullViewer } from './viewer.js';
+import * as W from './whatsapp.js';
 import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
 
 // ---------- Zustand ----------
@@ -88,7 +89,8 @@ function updateWidget() {
 
 // Wecker und Widget auf den aktuellen Stand bringen
 function plan() {
-  P.setAlarms(C.upcomingAlarms(data));
+  const wa = W.reminder(data);
+  P.setAlarms([...C.upcomingAlarms(data), ...(wa ? [wa] : [])]);
   updateWidget();
 }
 
@@ -183,6 +185,8 @@ function renderToday() {
   const alarm = C.upcomingAlarms(data, Date.now(), 14).find((a) => a.kind === 'alarm');
   let html = '';
   if (update) html += `<div class="card">Es gibt eine neue Version der App.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="getupdate">Herunterladen</button></div></div>`;
+  const changed = W.pending(data);
+  if (changed.length) html += `<div class="card">💬 Dein Plan hat sich geändert. Noch nicht gesendet an: <b>${esc(changed.map((x) => x.recipient.name).join(', '))}</b><div class="row" style="margin-top:.6rem"><button class="primary" data-a="whatsapp">Per WhatsApp senden</button></div></div>`;
   html += data.received.map(receivedCard).join('');
   if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Die Einrichtung führt dich Schritt für Schritt.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="setup">Einrichtung starten</button></div></div>`;
   if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div></div>`;
@@ -350,6 +354,7 @@ function renderMore() {
     android && row('widget', '🧩', 'Widget', 'Plan auf dem Startbildschirm'),
   ]) + group('Teilen', [
     row('sharing', '👥', 'Konto & Teilen', account ? `${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, online sichern, Codes vergeben'),
+    P.isAndroid && row('whatsapp', '💬', 'Plan per WhatsApp', 'Als Bild an Personen oder Gruppen senden'),
     row('received', '📥', 'Pläne von anderen', `${data.received.length} erhalten`),
     row('invite', '📲', 'App weitergeben', 'Download-Link senden'),
   ]) + group('Daten', [
@@ -360,6 +365,32 @@ function renderMore() {
     row('setup', '🧭', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
   ]);
 }
+
+// ---------- WhatsApp ----------
+let waMonth = C.today().slice(0, 7), waImage = { key: '', url: '' };
+function waPicture() {
+  const key = waMonth + W.planHash(data, waMonth);
+  if (waImage.key !== key) waImage = { key, url: W.monthImage(data, waMonth, 'Dienstplan') };
+  return waImage.url;
+}
+const waSheet = () => {
+  const wa = W.load();
+  const open = new Map(W.pending(data).map((x) => [x.recipient.id, x.months]));
+  const months = [C.today().slice(0, 7), shiftMonth(C.today().slice(0, 7), 1)];
+  return ['Plan per WhatsApp', `<div class="card">Dein Plan als Bild. Die App öffnet WhatsApp mit dem Bild, du tippst nur noch auf Senden. Automatisch senden erlaubt WhatsApp nicht. Dafür erinnert dich die App, wenn sich dein Plan ändert.</div>
+    <div class="chips">${months.map((m) => `<button class="small ${m === waMonth ? 'on' : ''}" data-a="wamonth" data-v="${m}">${esc(monthName(m))}</button>`).join('')}</div>
+    <img src="${waPicture()}" alt="Vorschau des Plans" style="width:100%;border-radius:.6rem;margin:.6rem 0;background:#fff">
+    <h2>Empfänger</h2>
+    ${wa.recipients.map((r) => `<div class="card"><b>${esc(r.name)}</b>${r.phone ? ` <span class="muted">+${esc(r.phone)}</span>` : ' <span class="muted">Gruppe oder Chat in WhatsApp wählen</span>'}
+      <div class="detail ${open.has(r.id) ? 'warn' : ''}">${open.has(r.id) ? 'Plan geändert, noch nicht gesendet' : r.sent?.[waMonth] ? '✓ Dieser Monat wurde gesendet' : 'Noch nichts gesendet'}</div>
+      <div class="row" style="margin-top:.5rem"><button class="small primary" data-a="wasend" data-v="${r.id}">${open.has(r.id) ? 'Neuen Plan senden' : 'Senden'}</button><button class="small" data-a="waremove" data-v="${r.id}">Entfernen</button></div></div>`).join('') || '<div class="muted">Noch niemand. Füge Personen oder Gruppen hinzu, dann merkt sich die App, wem du welchen Stand geschickt hast.</div>'}
+    <button data-a="wasend" data-v="" style="margin:.6rem 0">Einmal senden, Chat in WhatsApp wählen</button>
+    <form id="waform" class="card"><b>Empfänger hinzufügen</b>
+      <label class="field">Name (nur für dich)<input name="name" required placeholder="z. B. Familie oder Anna" autocomplete="off"></label>
+      <label class="field">Handynummer (nur bei Einzelpersonen)<input name="phone" type="tel" inputmode="tel" placeholder="0664 1234567" autocomplete="off"></label>
+      <div class="muted">Mit Nummer öffnet sich der Chat gleich. Gruppen kann WhatsApp nicht vorauswählen, dort suchst du die Gruppe selbst aus.</div>
+      <button class="primary" type="submit" style="margin-top:.5rem">Hinzufügen</button></form>`];
+};
 
 const settingsSheet = () => ['Anzeige & Name', `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>
   <div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`];
@@ -755,6 +786,17 @@ const actions = {
   sharing: () => openSheet(sharingSheet),
   editshare: (el) => openSheet(shareSheet(el.dataset.v)),
   links: () => openSheet(linksSheet),
+  whatsapp: () => openSheet(waSheet),
+  wamonth: (el) => { waMonth = el.dataset.v; redraw(); },
+  wasend: async (el) => {
+    const r = W.load().recipients.find((x) => x.id === el.dataset.v);
+    const ok = await P.shareImage(waPicture(), r?.phone || '', `Dienstplan ${monthName(waMonth)}`);
+    if (!ok) return toast('WhatsApp konnte nicht geöffnet werden.');
+    if (r) W.markSent(data, r.id, waMonth);
+    if (r && !r.phone) toast(`Wähle in WhatsApp: ${r.name}`);
+    redraw();
+  },
+  waremove: (el) => { const wa = W.load(); wa.recipients = wa.recipients.filter((x) => x.id !== el.dataset.v); W.save(wa); plan(); redraw(); },
   sendshare: async (el) => {
     const s = data.shares.find((x) => x.id === el.dataset.v);
     await publishShare(s);
@@ -927,6 +969,14 @@ document.addEventListener('submit', (ev) => {
       const codes = codesIn(new FormData(form).get('code')).filter((c) => S.parseCode(c));
       if (!codes.length) throw new Error('Das ist kein gültiger Code oder Link.');
       await addCodes(codes);
+    }
+    if (form.id === 'waform') {
+      const f = new FormData(form), wa = W.load();
+      const phone = W.phoneDigits(f.get('phone'));
+      if (String(f.get('phone')).trim() && !phone) throw new Error('Die Handynummer ist nicht gültig.');
+      wa.recipients.push({ id: C.uid(), name: String(f.get('name')).trim(), phone, sent: {} });
+      W.save(wa);
+      redraw();
     }
     if (form.id === 'linksform') {
       const picked = data.shares.filter((x) => new FormData(form).getAll('code').includes(x.id));

@@ -43,6 +43,19 @@ export async function shareText(text) {
   await navigator.clipboard.writeText(text);
 }
 
+// Bild an WhatsApp übergeben (Android) oder teilen/herunterladen (Browser). true = geöffnet.
+export async function shareImage(dataUrl, phone, text) {
+  if (A) return A.shareImage(dataUrl, phone || '', text || '');
+  const blob = await (await fetch(dataUrl)).blob();
+  const file = new File([blob], 'dienstplan.png', { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], text }); return true; }
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = 'dienstplan.png';
+  a.click();
+  return true;
+}
+
 export function saveFile(name, content, mime = 'application/json') {
   if (A) return A.saveFile(name, mime, content);
   const a = document.createElement('a');

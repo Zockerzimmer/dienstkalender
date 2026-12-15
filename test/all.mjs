@@ -254,3 +254,28 @@ test('Monat vom Blatt lesen', async () => {
   assert.equal(findMonth([l('Jänner 2027')]), '2027-01');
   assert.equal(findMonth([l('Dienstplan'), l('Seite 1')]), null);
 });
+
+test('WhatsApp: Änderungen erkennen und Nummern prüfen', async () => {
+  const W = await import('../web/js/whatsapp.js');
+  const store = {};
+  globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = String(v)) };
+  const C = await import('../web/js/core.js');
+  const data = C.emptyData();
+  data.types.push({ id: 'f', short: 'F', name: 'Frühdienst', group: 'dienst', color: '#fff', textColor: '#000' });
+  C.addEntry(data, '2026-12-03', 'f');
+  assert.deepEqual(W.pending(data, '2026-12-01'), []);
+  W.save({ recipients: [{ id: 'a', name: 'Familie', phone: '', sent: {} }] });
+  W.markSent(data, 'a', '2026-12');
+  assert.deepEqual(W.pending(data, '2026-12-01'), []);
+  C.addEntry(data, '2026-12-04', 'f');
+  assert.equal(W.pending(data, '2026-12-01')[0].months[0], '2026-12');
+  const r = W.reminder(data, '2026-12-01'); // Erinnerung kommt erst in 5 Minuten
+  assert.equal(r.kind, 'reminder');
+  assert.ok(r.at > Date.now());
+  W.markSent(data, 'a', '2026-12');
+  assert.deepEqual(W.pending(data, '2026-12-01'), []);
+  assert.equal(W.phoneDigits('0664 123 4567'), '436641234567');
+  assert.equal(W.phoneDigits('+49 170 1234567'), '491701234567');
+  assert.equal(W.phoneDigits('0043 664 1234567'), '436641234567');
+  assert.equal(W.phoneDigits('12'), '');
+});

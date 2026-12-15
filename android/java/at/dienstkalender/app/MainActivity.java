@@ -357,6 +357,35 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Senden"));
         }
 
+        // Bild (PNG als data-URL) in „Bilder/Dienstkalender“ ablegen und an WhatsApp übergeben.
+        // phone: nur Ziffern mit Landesvorwahl, dann ist der Chat gleich offen; leer = Auswahl in WhatsApp.
+        @JavascriptInterface
+        public boolean shareImage(String dataUrl, String phone, String text) {
+            try {
+                byte[] png = android.util.Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), android.util.Base64.DEFAULT);
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, "Dienstplan-" + System.currentTimeMillis() + ".png");
+                v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                if (Build.VERSION.SDK_INT >= 29) v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Dienstkalender");
+                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(png); }
+                Intent send = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                        .putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                boolean whatsapp = false;
+                try { getPackageManager().getPackageInfo("com.whatsapp", 0); whatsapp = true; } catch (Exception e) { }
+                if (whatsapp) {
+                    send.setPackage("com.whatsapp");
+                    if (phone != null && phone.matches("\\d{8,15}")) send.putExtra("jid", phone + "@s.whatsapp.net");
+                    startActivity(send);
+                } else {
+                    startActivity(Intent.createChooser(send, "Senden"));
+                }
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         @JavascriptInterface
         public void saveFile(String name, String mime, String content) {
             pendingContent = content;
