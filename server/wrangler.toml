@@ -13,3 +13,7 @@ run_worker_first = ["/api/*", "/.well-known/*"]
 binding = "DB"
 database_name = "dienstkalender"
 database_id = "313ad868-72da-4396-9545-e7b08f9ed612"
+
+# Oeffentliche Google-Client-ID (kein Geheimnis). GOOGLE_KEY_SECRET liegt als Secret in Cloudflare.
+[vars]
+GOOGLE_CLIENT_ID = "680062328893-7aqnvd82q0sovnogae2hquocqs7i631a.apps.googleusercontent.com"
