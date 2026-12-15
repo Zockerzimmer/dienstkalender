@@ -244,3 +244,13 @@ test('Widget: Dienste, Termine und Geburtstage, nie ToDos', () => {
   assert.equal(v.days[2].s[0].v, 1);
   assert.equal(v.days[0].s[0].v, undefined);
 });
+
+test('Monat vom Blatt lesen', async () => {
+  const { findMonth } = await import('../web/js/find.js');
+  const l = (text) => ({ text, x: 0, y: 0, w: 10, h: 10 });
+  assert.equal(findMonth([l('Nachtdienste'), l('November 2026 - Soll [Auszug]')]), '2026-11');
+  assert.equal(findMonth([l('Novemher 2026 - Soll')]), '2026-11');
+  assert.equal(findMonth([l('MÄRZ 2027')]), '2027-03');
+  assert.equal(findMonth([l('Jänner 2027')]), '2027-01');
+  assert.equal(findMonth([l('Dienstplan'), l('Seite 1')]), null);
+});

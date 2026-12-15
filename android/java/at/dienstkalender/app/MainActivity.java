@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     private String backupQueries, pendingContent;
     private ValueCallback<Uri[]> fileCallback;
     private Uri photo;
+    private String pendingLink = "";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -113,11 +114,27 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        handleLink(getIntent());
         web.loadUrl("https://" + HOST + "/index.html");
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
+    }
+
+    // Ein geöffneter Link zu einem geteilten Plan: merken, die Oberfläche holt ihn ab
+    private void handleLink(Intent i) {
+        if (i != null && Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() != null) {
+            pendingLink = i.getDataString();
+            setIntent(new Intent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        handleLink(i);
+        web.evaluateJavascript("window.onLink && window.onLink()", null);
     }
 
     private WebResourceResponse asset(String path) {
@@ -240,6 +257,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setAlarms(String json) {
             Alarms.replace(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public synchronized String takeLink() {
+            String link = pendingLink;
+            pendingLink = "";
+            return link;
         }
 
         @JavascriptInterface

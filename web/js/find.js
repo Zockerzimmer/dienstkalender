@@ -29,7 +29,7 @@ export function findName(lines, name) {
     const used = [];
     const all = wanted.every((w) => row.some((o) => (words(o.text).some((t) => close(t, w)) || (w.length >= 4 && words(o.text).join('').includes(w))) && used.push(o)));
     if (!all || !used.includes(line)) continue;
-    hits.push({ x: line.x, y: line.y, w: Math.max(...used.map((o) => o.x + o.w)) - line.x, h: line.h });
+    hits.push({ x: line.x, y: line.y, w: Math.max(...used.map((o) => o.x + o.w)) - line.x, h: line.h, text: used.map((o) => o.text).join(' ') });
   }
   return hits.sort((a, b) => a.y - b.y);
 }
@@ -153,18 +153,48 @@ function rowAt(gray, W, H, box, count) {
   return null;
 }
 
-// Sucht auf dem Foto (Canvas) alle Zeilen mit dem Namen. recognize liefert die Textzeilen eines Bildes.
-export async function findRows(source, name, count, recognize) {
+// Monat und Jahr, wie sie über dem Plan stehen („November 2026 – Soll“). Gibt "2026-11" oder null.
+const MONTHS = ['januar', 'februar', 'marz', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'dezember'];
+export function findMonth(lines) {
+  const found = {};
+  for (const line of lines) {
+    const w = words(line.text);
+    const year = w.find((t) => /^20\d\d$/.test(t));
+    const mi = w.findIndex((t) => MONTHS.some((m) => close(t, m)) || t === 'janner');
+    if (year && mi >= 0) {
+      const index = MONTHS.findIndex((m) => close(w[mi], m) || (w[mi] === 'janner' && m === 'januar'));
+      const key = year + '-' + String(index + 1).padStart(2, '0');
+      found[key] = (found[key] || 0) + 1;
+    }
+  }
+  return Object.entries(found).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+}
+
+const grays = new WeakMap();
+function grayOf(source) {
+  if (!grays.has(source)) {
+    const im = source.getContext('2d').getImageData(0, 0, source.width, source.height).data;
+    const gray = new Uint8Array(source.width * source.height);
+    for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * im[i * 4] + 0.55 * im[i * 4 + 1] + 0.15 * im[i * 4 + 2];
+    grays.set(source, gray);
+  }
+  return grays.get(source);
+}
+
+// Das ganze Foto einmal lesen: Textzeilen in den Maßen des Fotos. recognize bekommt ein Bild (data-URL).
+export async function pageLines(source, recognize) {
   const scale = Math.min(2.5, Math.max(1, 2400 / source.width));
   const big = document.createElement('canvas');
   big.width = Math.round(source.width * scale);
   big.height = Math.round(source.height * scale);
   big.getContext('2d').drawImage(source, 0, 0, big.width, big.height);
   const lines = await recognize(big.toDataURL('image/jpeg', 0.92));
-  if (!lines) return null;
-  const hits = findName(lines.map((l) => ({ text: l.text, x: l.x / scale, y: l.y / scale, w: l.w / scale, h: l.h / scale })), name);
-  const im = source.getContext('2d').getImageData(0, 0, source.width, source.height).data;
-  const gray = new Uint8Array(source.width * source.height);
-  for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * im[i * 4] + 0.55 * im[i * 4 + 1] + 0.15 * im[i * 4 + 2];
+  return lines && lines.map((l) => ({ text: l.text, x: l.x / scale, y: l.y / scale, w: l.w / scale, h: l.h / scale }));
+}
+
+// Zeilen mit dem Namen und deren Tagesspalten (count Tage)
+export function locate(source, lines, name, count) {
+  const hits = findName(lines, name);
+  const gray = grayOf(source);
   return { names: hits.length, rows: hits.map((box) => ({ box, corners: findRow(gray, source.width, source.height, box, count) })).filter((r) => r.corners) };
 }

@@ -4,6 +4,7 @@ import * as S from './sync.js';
 import * as X from './scan.js';
 import * as F from './find.js';
 import { scanSheet, scanActions, scanChanges, setupScan } from './scanui.js';
+import { createViewer, exitFullViewer } from './viewer.js';
 import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
 
 // ---------- Zustand ----------
@@ -15,6 +16,9 @@ let paint = null;                     // Schichtart im Malmodus
 let filter = { dienst: true, event: true, todo: true, birthday: true };
 let todoView = 'faellig', search = '';
 let period = { mode: 'monat', from: '', to: '' };
+const monday = (d) => C.addDays(d, -((C.parse(d).getDay() + 6) % 7));
+const weekNo = (d) => { const t = C.parse(C.addDays(monday(d), 3)); return Math.ceil(((Math.floor((t - new Date(t.getFullYear(), 0, 1)) / 864e5)) + 1) / 7); };
+let weekStart = monday(C.today());
 let viewing = null;                   // geöffnete fremde Freigabe
 let pendingAlarm = 0, pendingSync = 0;
 const undoStack = [];
@@ -110,6 +114,32 @@ async function publishShare(share) {
   await S.api(account.server, '/share/' + share.id, { method: 'PUT', token: account.token, body: { blob } });
 }
 
+const codesIn = (text) => [...String(text).matchAll(/DK1\.[\w.-]+/g)].map((m) => m[0]);
+// Ein Link kann einen oder mehrere Codes enthalten, getrennt durch ~. Der Schlüssel steht hinter dem #, nie beim Server.
+const linkFor = (codes, server) => `${(server || DEFAULT_SERVER).replace(/\/$/, '')}/#p=${codes.join('~')}`;
+
+// Codes hinzufügen (auch aus einem Link); mit Konto landen sie über die Daten automatisch im Konto
+async function addCodes(codes, { reset = false } = {}) {
+  const added = [];
+  for (const code of [...new Set(codes)]) {
+    const r = data.received.find((x) => x.code === code) || { code };
+    try { await fetchReceived(r); added.push(r); } catch (e) { console.warn(e); }
+  }
+  if (!added.length) throw new Error('Dieser Code oder Link ist ungültig oder gesperrt.');
+  change(() => (data.received = [...data.received.filter((x) => !added.some((a) => a.code === x.code)), ...added]));
+  toast(added.length > 1 ? `${added.length} Pläne hinzugefügt.` : 'Plan hinzugefügt.');
+  viewing = { plan: added[0].cache, month: C.today().slice(0, 7), offline: false };
+  if (reset) { sheetStack = []; tab = 'heute'; render(); }
+  openSheet(viewerSheet);
+}
+
+async function takeLink() {
+  const url = P.takeLink();
+  if (!url) return;
+  await addCodes(codesIn(decodeURIComponent(url.split('#')[1] || '')), { reset: true });
+}
+window.onLink = () => guard(takeLink);
+
 async function fetchReceived(r) {
   const code = S.parseCode(r.code);
   const res = await S.api(code.server, '/share/' + code.id);
@@ -154,7 +184,7 @@ function renderToday() {
   let html = '';
   if (update) html += `<div class="card">Es gibt eine neue Version der App.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="getupdate">Herunterladen</button></div></div>`;
   html += data.received.map(receivedCard).join('');
-  if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Unter <b>Mehr → Aus Shifter übernehmen</b> holst du deine bisherigen Daten.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="import">Aus Shifter übernehmen</button><button data-a="starter">Leer beginnen</button><button data-a="received">Ich habe einen Code</button></div></div>`;
+  if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Die Einrichtung führt dich Schritt für Schritt.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="setup">Einrichtung starten</button></div></div>`;
   if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div></div>`;
   // Wer nur fremde Pläne ansieht, braucht den leeren eigenen Tag nicht
   for (const [d, label] of data.types.length || !data.received.length ? [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']] : []) {
@@ -261,22 +291,47 @@ function drawTodoList() {
 }
 
 function periodRange() {
+  if (period.mode === 'woche') return [weekStart, C.addDays(weekStart, 6)];
   if (period.mode === 'jahr') return [month.slice(0, 4) + '-01-01', month.slice(0, 4) + '-12-31'];
   if (period.mode === 'zeitraum' && period.from && period.to) return [period.from, period.to];
   const last = C.iso(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0, 12));
   return [month + '-01', last];
 }
 
+// Woche: Tag für Tag. Monat und Zeitraum: Woche für Woche.
+function statsDays(from, to) {
+  const short = { day: 'numeric', month: 'numeric' };
+  if (period.mode === 'woche') {
+    const rows = Array.from({ length: 7 }, (_, i) => C.addDays(from, i)).map((d) => {
+      const entries = C.getDay(data, d).entries;
+      const minutes = entries.reduce((a, e) => a + C.entryMinutes(data, e), 0);
+      return `<tr><td>${esc(dfmt(d, { weekday: 'short', day: 'numeric', month: 'numeric' }))}</td><td>${entries.map((e) => { const t = C.typeById(data, e.type); return t ? badge(t) : ''; }).join(' ') || '<span class="muted">–</span>'}</td><td>${minutes ? C.fmtHours(minutes) : ''}</td></tr>`;
+    });
+    return `<div class="card"><table><tr><th>Tag</th><th>Dienst</th><th>Stunden</th></tr>${rows.join('')}</table></div>`;
+  }
+  if (period.mode === 'jahr') return '';
+  const rows = [];
+  for (let w = monday(from); w <= to; w = C.addDays(w, 7)) {
+    const a = w < from ? from : w, e = C.addDays(w, 6), b = e > to ? to : e;
+    const x = C.statistics(data, a, b);
+    if (x.count) rows.push(`<tr><td>KW ${weekNo(w)} <span class="detail">${esc(dfmt(a, short))}–${esc(dfmt(b, short))}</span></td><td>${x.count}</td><td>${C.fmtHours(x.total)}</td></tr>`);
+  }
+  return rows.length ? `<div class="card"><table><tr><th>Woche</th><th>Dienste</th><th>Stunden</th></tr>${rows.join('')}</table></div>` : '';
+}
+
 function renderStats() {
   const [from, to] = periodRange();
   const s = C.statistics(data, from, to);
-  const label = period.mode === 'jahr' ? month.slice(0, 4) : period.mode === 'monat' ? monthName(month) : 'Zeitraum';
+  const short = { day: 'numeric', month: 'numeric' };
+  const label = period.mode === 'woche' ? `KW ${weekNo(weekStart)} · ${dfmt(from, short)} – ${dfmt(to, short)}`
+    : period.mode === 'jahr' ? month.slice(0, 4) : period.mode === 'monat' ? monthName(month) : 'Zeitraum';
   $('#top').innerHTML = `<div class="row nowrap"><button data-a="statstep" data-v="-1">‹</button><h1>${esc(label)}</h1><button data-a="statstep" data-v="1">›</button></div>
-    <div class="chips">${[['monat', 'Monat'], ['jahr', 'Jahr'], ['zeitraum', 'Zeitraum']].map(([k, l]) => `<button class="small ${period.mode === k ? 'on' : ''}" data-a="period" data-v="${k}">${l}</button>`).join('')}</div>`;
+    <div class="chips">${[['woche', 'Woche'], ['monat', 'Monat'], ['jahr', 'Jahr'], ['zeitraum', 'Zeitraum']].map(([k, l]) => `<button class="small ${period.mode === k ? 'on' : ''}" data-a="period" data-v="${k}">${l}</button>`).join('')}</div>`;
   const key = from + '_' + to;
   const soll = data.settings.soll?.[key.slice(0, 7)];
   $('#view').innerHTML = `${period.mode === 'zeitraum' ? `<div class="row nowrap"><input type="date" data-c="from" value="${from}"><input type="date" data-c="to" value="${to}"></div>` : ''}
     <div class="card"><table><tr><th>Art</th><th>Anzahl</th><th>Stunden</th></tr>${s.rows.map((r) => `<tr><td>${badge(r.type)} ${typeName(r.type)}</td><td>${r.count}</td><td>${C.fmtHours(r.minutes)}</td></tr>`).join('')}<tr><th>Gesamt</th><th>${s.count}</th><th>${C.fmtHours(s.total)}</th></tr></table></div>
+    ${statsDays(from, to)}
     <div class="card">Nachtdienste: <b>${s.nights}</b><br>Wochenendtage mit Dienst: <b>${s.weekends}</b><br>Feiertage mit Dienst: <b>${s.holidayDuty}</b></div>
     ${period.mode === 'monat' ? `<div class="card"><label class="field">Stunden laut ausgedrucktem Plan (Spalte „Ist“)<input type="number" step="0.01" inputmode="decimal" data-c="soll" value="${esc(soll ?? '')}"></label>${soll ? `<div>Abweichung: <b class="${Math.abs(s.total / 60 - soll) > 0.01 ? 'warn' : ''}">${(s.total / 60 - soll).toFixed(2).replace('.', ',')} h</b></div>` : ''}</div>` : ''}
     <button data-a="csv">Als Tabelle (CSV) speichern</button>`;
@@ -284,32 +339,71 @@ function renderStats() {
 
 function renderMore() {
   $('#top').innerHTML = '<h1>Mehr</h1>';
-  const card = (a, title, sub) => `<div class="card" data-a="${a}" role="button" tabindex="0"><b>${title}</b><div class="muted">${sub}</div></div>`;
-  $('#view').innerHTML = card('types', 'Schichtarten & Wecker', `${data.types.length} Arten: Zeiten, Pausen, Wecker, Farben`)
-    + card('labels', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', ')))
-    + card('scan', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen (Testversion)')
-    + card('invite', 'App weitergeben', account ? 'Download-Link und Einladungswort senden' : 'Download-Link senden')
-    + card('sharing', 'Konto & Teilen', account ? `Angemeldet als ${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, Sicherung online, Codes vergeben')
-    + card('received', 'Pläne von anderen', `${data.received.length} erhaltene Codes`)
-    + (P.isAndroid ? card('alarmsetup', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi') : '')
-    + (P.isAndroid ? `<div class="card"><b>Widget auf dem Startbildschirm</b>${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : '<div class="muted">Die nächsten Tage mit Diensten und Terminen.</div>'}<div class="row" style="margin-top:.5rem"><button class="small primary" data-a="pinwidget">Widget hinzufügen</button></div></div>` : '')
-    + card('import', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen')
-    + card('backup', 'Sicherung als Datei', 'Speichern oder wiederherstellen')
-    + `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>`
-    + `<div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`;
+  const row = (act, icon, title, sub) => `<div class="mrow" data-a="${act}" role="button" tabindex="0"><span class="ic">${icon}</span><span class="grow"><b>${title}</b>${sub ? `<div class="muted">${sub}</div>` : ''}</span><span class="go">›</span></div>`;
+  const group = (name, rows) => `<div class="menu-h">${name}</div>${rows.filter(Boolean).join('')}`;
+  const android = P.isAndroid;
+  $('#view').innerHTML = group('Mein Dienstplan', [
+    row('types', '🎨', 'Schichtarten & Wecker', `${data.types.length} Arten`),
+    row('labels', '🌙', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', '))),
+    row('scan', '📷', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen'),
+    android && row('alarmsetup', '⏰', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi'),
+    android && row('widget', '🧩', 'Widget', 'Plan auf dem Startbildschirm'),
+  ]) + group('Teilen', [
+    row('sharing', '👥', 'Konto & Teilen', account ? `${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, online sichern, Codes vergeben'),
+    row('received', '📥', 'Pläne von anderen', `${data.received.length} erhalten`),
+    row('invite', '📲', 'App weitergeben', 'Download-Link senden'),
+  ]) + group('Daten', [
+    row('import', '📦', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen'),
+    row('backup', '💾', 'Sicherung als Datei', 'Speichern oder wiederherstellen'),
+  ]) + group('Einstellungen', [
+    row('settings', '⚙️', 'Anzeige & Name', 'Schriftgröße, Name im Dienstplan'),
+    row('setup', '🧭', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
+  ]);
+}
+
+const settingsSheet = () => ['Anzeige & Name', `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>
+  <div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`];
+
+const widgetSheet = () => ['Widget', `<div class="card">Zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Beim eigenen Plan auch private Termine.${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : ''}</div>
+  <button class="primary" data-a="pinwidget">Widget hinzufügen</button>`];
+
+// ---------- Einrichtungs-Assistent ----------
+let setupStep = 0;
+function setupSheet() {
+  const android = P.isAndroid;
+  const has = data.types.length;
+  const steps = [
+    ['Willkommen', `<div class="card">In ein paar Schritten ist alles bereit. Jeden Schritt kannst du überspringen. Später geht es wieder unter <b>Mehr → Einrichtung wiederholen</b>.</div>`],
+    ['Dein Name', `<div class="card">So steht dein Name auf dem Dienstplan. Damit findet die App später deine Zeile auf dem Foto.</div><label class="field">Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label>`],
+    ['Deine Dienste', `${has ? `<div class="card">✓ ${has} Schichtarten sind schon da.</div>` : '<div class="card">Woher kommen deine Dienste?</div>'}
+      <div class="stack">${android ? '<button data-a="import">📦 Aus Shifter übernehmen</button>' : ''}<button data-a="starter">✨ Mit Standard-Diensten beginnen</button><button data-a="received">📥 Ich habe einen Code bekommen</button></div>`],
+    ...(android ? [['Wecker', '<div class="card">Damit Wecker zuverlässig klingeln, braucht die App ein paar Erlaubnisse. Besonders wichtig auf POCO/Xiaomi.</div><button class="primary" data-a="alarmsetup">⏰ Wecker einrichten</button>']] : []),
+    ['Konto (freiwillig)', `<div class="card">${account ? `✓ Angemeldet als ${esc(account.email)}` : 'Mit einem Konto sind deine Daten online gesichert, und du kannst deinen Plan mit anderen teilen. Du brauchst es nicht, um die App zu benutzen.'}</div><button ${account ? '' : 'class="primary"'} data-a="sharing">👥 ${account ? 'Konto ansehen' : 'Anmelden'}</button>`],
+    ...(android ? [['Widget', '<div class="card">Die nächsten Tage direkt auf dem Startbildschirm.</div><button class="primary" data-a="pinwidget">🧩 Widget hinzufügen</button>']] : []),
+    ['Fertig', '<div class="card">Das war\'s. Viel Freude mit dem Dienstkalender! 🎉</div>'],
+  ];
+  setupStep = Math.min(setupStep, steps.length - 1);
+  const last = setupStep === steps.length - 1;
+  const [title, body] = steps[setupStep];
+  return [esc(title), `<div class="muted">Schritt ${setupStep + 1} von ${steps.length}</div><div class="dots-row">${steps.map((_, i) => `<i class="${i <= setupStep ? 'on' : ''}"></i>`).join('')}</div>${body}
+    <div class="row" style="margin-top:1rem">${setupStep ? '<button data-a="setupprev">‹ Zurück</button>' : ''}<button class="primary grow" data-a="${last ? 'back' : 'setupnext'}">${last ? 'Fertig' : setupStep ? 'Weiter' : 'Los geht\'s'}</button></div>${last ? '' : '<div style="text-align:center;margin-top:.5rem"><button class="small" data-a="back">Später einrichten</button></div>'}`];
 }
 
 // ---------- Blatt (Unterseiten) ----------
 let sheetStack = [];
+const mounts = {}; // Elemente, die über Neuzeichnen hinweg bestehen bleiben (z. B. der Foto-Betrachter)
 function openSheet(fn, push = true) {
   if (push) sheetStack.push(fn);
   const el = $('#sheet');
   el.hidden = false;
   const [title, html] = fn();
   el.innerHTML = `<div class="row nowrap"><button data-a="back">‹ Zurück</button><h2 class="grow" style="margin:0">${title}</h2></div>${html}`;
+  el.querySelectorAll('[data-mount]').forEach((m) => mounts[m.dataset.mount]?.(m));
 }
 const redraw = () => { const y = $('#sheet').scrollTop; openSheet(sheetStack[sheetStack.length - 1], false); $('#sheet').scrollTop = y; };
 function closeSheet() {
+  exitFullViewer();
+  document.documentElement.classList.remove('viewer-open');
   sheetStack.pop();
   if (sheetStack.length) return redraw();
   $('#sheet').hidden = true;
@@ -485,9 +579,8 @@ function sharingSheet() {
       <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form><button class="small" data-a="forgot">Passwort vergessen?</button>`];
   }
   return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button><button class="small" data-a="newrecovery">Wiederherstellungscode ${account.recovery ? 'neu' : 'erstellen'}</button></div>${account.recovery ? '' : '<div class="warn">Noch kein Wiederherstellungscode.</div>'}</div>
-    <button data-a="invite">App weitergeben (Link und Einladungswort)</button>
-    <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Code senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
-    <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>`];
+    <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Link senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
+    <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>${data.shares.length > 1 ? '<button data-a="links" style="margin-top:.5rem">Link mit mehreren Codes</button>' : ''}`];
 }
 
 const codeSheet = (code) => () => ['Wiederherstellungscode', `<div class="card">Schreib diesen Code auf und heb ihn gut auf. Vergisst du das Passwort, kommst du nur damit wieder an deine Daten. Er wird <b>nur jetzt</b> angezeigt.</div>
@@ -506,6 +599,10 @@ const forgotSheet = () => ['Passwort vergessen', `<form id="forgotform">
   <label class="field">Wiederherstellungscode<input name="code" required autocomplete="off" autocapitalize="characters"></label>
   <label class="field">Neues Passwort (mindestens 10 Zeichen)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
   <button class="primary" type="submit">Passwort setzen</button></form>`];
+
+const linksSheet = () => ['Link mit mehreren Codes', `<form id="linksform"><div class="card">Wähle die Codes, die im Link stehen sollen. Wer ihn öffnet, sieht alle diese Pläne.</div>
+  ${data.shares.map((x) => `<label class="check"><input type="checkbox" name="code" value="${x.id}" checked>${esc(x.name)}</label>`).join('')}
+  <button class="primary" type="submit" style="margin-top:.6rem">Link senden</button></form>`];
 
 function shareSheet(id) {
   const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false, family: false };
@@ -534,18 +631,21 @@ async function submitShare(form) {
 
 function receivedSheet() {
   return ['Pläne von anderen', `${data.received.map((r, i) => `<div class="card"><b>${esc(r.cache?.owner || r.name || 'Plan')}</b><div class="muted">${r.fetched ? 'Stand: ' + esc(new Date(r.cache.updated).toLocaleString('de-AT')) : ''}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="openreceived" data-v="${i}">Ansehen</button><button class="small danger" data-a="delreceived" data-v="${i}">Entfernen</button></div></div>`).join('')}
-    <form id="codeform"><label class="field">Code, den du bekommen hast<textarea name="code" rows="3" required></textarea></label><button class="primary" type="submit">Hinzufügen</button></form>`];
+    <form id="codeform"><label class="field">Code oder Link, den du bekommen hast<textarea name="code" rows="3" required></textarea></label><button class="primary" type="submit">Hinzufügen</button></form>`];
 }
 
 function viewerSheet() {
-  const plan = viewing.plan, m = viewing.month;
+  return [esc(viewing.plan.owner || 'Plan'), planHtml(viewing.plan, viewing.month, viewing.offline)];
+}
+
+function planHtml(plan, m, offline) {
   const dates = gridDates(m);
   const types = Object.fromEntries(plan.types.map((t) => [t.id, t]));
   const rows = dates.filter((d) => d.slice(0, 7) === m && (plan.days[d] || plan.items.some((i) => i.date === d)));
-  return [esc(plan.owner || 'Plan'), `<div class="row nowrap"><button data-a="vmonth" data-v="-1">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1">›</button></div>
-    <div class="muted">Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT'))}${viewing.offline ? ' (ohne Verbindung)' : ''}</div>
+  return `<div class="row nowrap"><button data-a="vmonth" data-v="-1">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1">›</button></div>
+    <div class="muted">Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT'))}${offline ? ' (ohne Verbindung)' : ''}</div>
     <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => `<div class="cell ${(plan.days[d]?.entries || []).some((e) => C.isVacation(types[e.type])) ? 'vacday' : ''} ${d.slice(0, 7) !== m ? 'out' : ''} ${d === C.today() ? 'today' : ''}"><div class="num">${Number(d.slice(8))}</div>${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? shiftBox(t) : ''; }).join('')}</div>`).join('')}</div>
-    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${typeName(t)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`];
+    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${typeName(t)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`;
 }
 
 // ----- Import, Sicherung, Wecker -----
@@ -631,8 +731,13 @@ const actions = {
   deltask: (el) => { const row = el.closest('[data-task]'); change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === row.dataset.e); e.tasks = e.tasks.filter((x) => x.id !== row.dataset.task); day.updated = Date.now(); }); redraw(); },
   addrem: () => { change(() => { const day = C.getDay(data, sheetDate(), true); day.reminders ||= []; day.reminders.push({ id: C.uid(), time: '09:00', note: '', on: true }); day.updated = Date.now(); }); redraw(); },
   delrem: (el) => { const id = el.closest('[data-rem]').dataset.rem; change(() => { const day = C.getDay(data, sheetDate()); day.reminders = day.reminders.filter((r) => r.id !== id); day.updated = Date.now(); }); redraw(); },
-  statstep: (el) => { month = shiftMonth(month, Number(el.dataset.v) * (period.mode === 'jahr' ? 12 : 1)); if (period.mode === 'zeitraum') period.mode = 'monat'; render(); },
-  period: (el) => { period.mode = el.dataset.v; if (period.mode === 'zeitraum' && !period.from) [period.from, period.to] = [month + '-01', C.today()]; render(); },
+  statstep: (el) => {
+    const v = Number(el.dataset.v);
+    if (period.mode === 'woche') { weekStart = C.addDays(weekStart, 7 * v); month = weekStart.slice(0, 7); } else month = shiftMonth(month, v * (period.mode === 'jahr' ? 12 : 1));
+    if (period.mode === 'zeitraum') period.mode = 'monat';
+    render();
+  },
+  period: (el) => { period.mode = el.dataset.v; if (period.mode === 'woche') weekStart = monday(month === C.today().slice(0, 7) ? C.today() : month + '-01'); if (period.mode === 'zeitraum' && !period.from) [period.from, period.to] = [month + '-01', C.today()]; render(); },
   csv,
   types: () => openSheet(typesSheet),
   type: (el) => openSheet(typeSheet(el.dataset.v)),
@@ -649,11 +754,12 @@ const actions = {
   labels: () => openSheet(labelsSheet),
   sharing: () => openSheet(sharingSheet),
   editshare: (el) => openSheet(shareSheet(el.dataset.v)),
+  links: () => openSheet(linksSheet),
   sendshare: async (el) => {
     const s = data.shares.find((x) => x.id === el.dataset.v);
     await publishShare(s);
-    await P.shareText(`Mein Dienstplan – in der App „Dienstkalender“ unter Mehr → Pläne von anderen einfügen:\n${S.codeOf(account.server, s)}`);
-    if (!P.isAndroid && !navigator.share) toast('Code kopiert.');
+    await P.shareText(`Mein Dienstplan, einfach antippen:\n${linkFor([S.codeOf(account.server, s)], account.server)}`);
+    if (!P.isAndroid && !navigator.share) toast('Link kopiert.');
   },
   delshare: async (el) => {
     if (!confirm('Diesen Code sperren? Wer ihn hat, sieht dann nichts Neues mehr.')) return;
@@ -684,9 +790,15 @@ const actions = {
     openSheet(viewerSheet);
   },
   delreceived: (el) => { change(() => data.received.splice(Number(el.dataset.v), 1)); redraw(); },
-  vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); redraw(); },
+  vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); linkMode ? renderLinkPage() : redraw(); },
+  linkplan: (el) => { viewing = { plan: linkPlans[Number(el.dataset.v)], month: C.today().slice(0, 7), offline: false }; renderLinkPage(); },
   import: () => { imported = null; openSheet(importSheet); },
-  starter: () => { change(() => (data.types = starterTypes())); render(); },
+  starter: () => { change(() => (data.types = starterTypes())); render(); if (sheetStack.length) redraw(); },
+  settings: () => openSheet(settingsSheet),
+  widget: () => openSheet(widgetSheet),
+  setup: () => { setupStep = 0; openSheet(setupSheet); },
+  setupnext: () => { setupStep++; redraw(); $('#sheet').scrollTop = 0; },
+  setupprev: () => { setupStep--; redraw(); },
   pickbackup: async () => {
     const raw = await P.pickBackup(RAW_QUERIES);
     toast('Wird gelesen …');
@@ -762,7 +874,7 @@ const changes = {
   },
 };
 
-setupScan({ get data() { return data; }, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, F, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
+setupScan({ get data() { return data; }, mounts, createViewer, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, F, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
 actions.scan = () => openSheet(scanSheet());
 Object.assign(actions, scanActions);
 Object.assign(changes, scanChanges);
@@ -812,22 +924,55 @@ document.addEventListener('submit', (ev) => {
       } finally { if (button) button.disabled = false; }
     }
     if (form.id === 'codeform') {
-      const code = String(new FormData(form).get('code'));
-      if (!S.parseCode(code)) throw new Error('Das ist kein gültiger Code.');
-      const r = { code: code.match(/DK1\.[\w.-]+/)[0] };
-      await fetchReceived(r);
-      change(() => (data.received = [...data.received.filter((x) => x.code !== r.code), r]));
-      redraw();
+      const codes = codesIn(new FormData(form).get('code')).filter((c) => S.parseCode(c));
+      if (!codes.length) throw new Error('Das ist kein gültiger Code oder Link.');
+      await addCodes(codes);
+    }
+    if (form.id === 'linksform') {
+      const picked = data.shares.filter((x) => new FormData(form).getAll('code').includes(x.id));
+      if (!picked.length) throw new Error('Wähle mindestens einen Code.');
+      for (const x of picked) await publishShare(x);
+      await P.shareText(`Meine Dienstpläne, einfach antippen:\n${linkFor(picked.map((x) => S.codeOf(account.server, x)), account.server)}`);
     }
   });
 });
 
 // Zurück-Taste von Android
-window.onAndroidBack = () => { if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
+window.onAndroidBack = () => { if (exitFullViewer()) return true; if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); plan(); if (account) sync().catch(() => {}); refreshReceived(); } });
 
+// ----- Link im Browser (ohne App und ohne Konto) -----
+const linkMode = !P.isAndroid && location.hash.startsWith('#p=');
+let linkPlans = [];
+function renderLinkPage() {
+  $('#top').innerHTML = '<h1>Dienstplan</h1>';
+  const open = `dienstkalender://p${location.hash}`;
+  const intro = `<div class="card">Du siehst den Plan ohne Anmeldung. Mit der kostenlosen App <b>Dienstkalender</b> hast du ihn immer dabei.<div class="row" style="margin-top:.6rem">${/Android/.test(navigator.userAgent) ? `<a class="btnlink primary" href="${esc(open)}">In der App öffnen</a>` : ''}<a class="btnlink" href="https://github.com/${REPO}/releases/latest">App herunterladen</a></div></div>`;
+  const tabs = linkPlans.length > 1 ? `<div class="chips">${linkPlans.map((p, i) => `<button class="small ${p === viewing?.plan ? 'on' : ''}" data-a="linkplan" data-v="${i}">${esc(p.owner || 'Plan')}</button>`).join('')}</div>` : '';
+  $('#view').innerHTML = viewing ? intro + tabs + `<h2>${esc(viewing.plan.owner || 'Plan')}</h2>` + planHtml(viewing.plan, viewing.month, false) : intro + '<div class="card warn">Dieser Link ist ungültig oder wurde gesperrt.</div>';
+}
+async function startLinkMode() {
+  $('#tabs').hidden = true;
+  $('#view').innerHTML = '<div class="card">Plan wird geladen …</div>';
+  for (const c of location.hash.slice(3).split('~')) {
+    const code = S.parseCode(c);
+    if (!code) continue;
+    try { linkPlans.push(await S.open((await S.api(code.server, '/share/' + code.id)).blob, code.key)); } catch (e) { console.warn(e); }
+  }
+  viewing = linkPlans.length ? { plan: linkPlans[0], month: C.today().slice(0, 7), offline: false } : null;
+  renderLinkPage();
+}
+
+if (linkMode) startLinkMode(); else {
 render();
 plan();
+takeLink().catch((e) => toast(e.message));
+if (!localStorage.getItem('dk-setup') && !data.types.length && !data.received.length) {
+  localStorage.setItem('dk-setup', '1');
+  setupStep = 0;
+  openSheet(setupSheet);
+}
 if (account) sync().catch((e) => console.warn(e));
 checkUpdate().catch(() => {}); // ohne Netz einfach kein Hinweis
 refreshReceived();
+}

@@ -3,6 +3,12 @@ name = "dienstkalender"
 main = "worker.js"
 compatibility_date = "2026-06-01"
 
+# Die Oberfläche selbst: Links zu geteilten Plänen öffnen sich damit auch ohne App im Browser
+[assets]
+directory = "../web"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/.well-known/*"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "dienstkalender"

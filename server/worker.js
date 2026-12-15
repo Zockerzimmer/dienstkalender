@@ -20,6 +20,10 @@ async function session(env, userId) {
 
 async function handle(request, env) {
   const url = new URL(request.url);
+  // Bestätigt Android, dass dieser Link zur App gehört (Fingerabdruck des Signaturzertifikats)
+  if (url.pathname === '/.well-known/assetlinks.json') {
+    return new Response(JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: 'at.dienstkalender.app', sha256_cert_fingerprints: ['7F:9E:65:B6:EA:E2:0C:54:D7:F6:C5:39:6B:A3:78:3B:66:54:F2:20:13:6F:81:F4:74:FF:B6:7A:FB:2B:EF:FB'] } }]), { headers: { 'content-type': 'application/json' } });
+  }
   if (!url.pathname.startsWith('/api/')) return env.ASSETS ? env.ASSETS.fetch(request) : fail(404, 'Nicht gefunden');
   if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
   const path = url.pathname.slice(4);
