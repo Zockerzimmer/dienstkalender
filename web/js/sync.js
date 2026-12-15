@@ -59,6 +59,24 @@ export async function signIn(server, email, password, isNew, invite) {
   return { server, email: email.trim().toLowerCase(), token, key };
 }
 
+// ---------- Anmeldung mit Google ----------
+// Die App öffnet Google im Browser; das Geheimnis (verifier) bleibt in der App, der Server prüft das Token.
+const hexSha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+export async function googleStart(server, clientId) {
+  const verifier = b64(random(32));
+  const q = new URLSearchParams({ client_id: clientId, redirect_uri: server.replace(/\/$/, '') + '/google.html', response_type: 'id_token', scope: 'openid email', nonce: await hexSha(verifier), prompt: 'select_account' });
+  return { verifier, url: 'https://accounts.google.com/o/oauth2/v2/auth?' + q };
+}
+// Ein Abruf: null, solange Google noch nicht fertig ist
+export async function googleRedeem(server, verifier, invite) {
+  const res = await fetch(server.replace(/\/$/, '') + '/api/google/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ verifier, invite }) }).catch(() => null);
+  if (!res) return null;
+  const json = await res.json().catch(() => ({}));
+  if (res.status === 202) return null;
+  if (!res.ok) throw Object.assign(new Error(json.error || 'Serverfehler ' + res.status), json);
+  return { server, email: json.email, token: json.token, key: json.key, google: true, isNew: json.isNew };
+}
+
 // ---------- Wiederherstellungscode ----------
 // Ein zufälliger Code (119 Bit), mit dem sich der Datenschlüssel zurückholen lässt.
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';

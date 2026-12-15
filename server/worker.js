@@ -1,4 +1,5 @@
 // Cloudflare Worker + D1. Speichert nur verschlüsselte Blöcke.
+import { verifyIdToken } from './google.js';
 const MAX_BLOB = 1_900_000; // D1-Zeilengrenze liegt bei 2 MB
 const cors = {
   'access-control-allow-origin': '*',
@@ -12,10 +13,21 @@ const sha = async (s) => hex(await crypto.subtle.digest('SHA-256', new TextEncod
 const rand = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const isBlob = (s) => typeof s === 'string' && s.length <= MAX_BLOB && /^[\w-]+\.[\w-]+$/.test(s);
 
-async function session(env, userId) {
+async function newSession(env, userId) {
   const token = rand();
   await env.DB.prepare('INSERT INTO sessions (token, user_id, created) VALUES (?, ?, ?)').bind(await sha(token), userId, Date.now()).run();
-  return reply({ token });
+  return token;
+}
+const session = async (env, userId) => reply({ token: await newSession(env, userId) });
+
+// Datenschlüssel eines Google-Kontos: aus einem Geheimnis des Servers und der Google-Kennung.
+// Hier liest der Server mit (anders als beim Konto mit Passwort), dafür braucht es kein Passwort.
+async function googleKey(env, sub) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.GOOGLE_KEY_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('dienstkalender-google-key:' + sub)));
+  let s = '';
+  for (const b of mac) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 async function handle(request, env) {
@@ -84,6 +96,41 @@ async function handle(request, env) {
     return session(env, user.id);
   }
 
+  // Ist die Google-Anmeldung eingerichtet? Die Client-ID ist öffentlich.
+  if (path === '/config' && request.method === 'GET') return reply({ google: env.GOOGLE_CLIENT_ID && env.GOOGLE_KEY_SECRET ? env.GOOGLE_CLIENT_ID : '' });
+
+  // Google-Anmeldung: Die Seite google.html reicht das Token von Google weiter (callback),
+  // die App holt sich damit ihre Sitzung ab (redeem). Das Geheimnis (verifier) kennt nur die App.
+  if (path === '/google/callback' && request.method === 'POST') {
+    let who;
+    try { who = await verifyIdToken(body.id_token, env); } catch (e) { return fail(401, 'Google-Anmeldung abgelehnt: ' + e.message); }
+    if (!/^[0-9a-f]{64}$/.test(who.nonce)) return fail(400, 'Ungültige Anfrage');
+    await db.prepare('DELETE FROM google_tickets WHERE created < ?').bind(Date.now() - 600_000).run();
+    await db.prepare('INSERT INTO google_tickets (nonce, sub, email, created) VALUES (?, ?, ?, ?) ON CONFLICT(nonce) DO UPDATE SET sub = excluded.sub, email = excluded.email, created = excluded.created').bind(who.nonce, who.sub, who.email, Date.now()).run();
+    return reply({ ok: true });
+  }
+  if (path === '/google/redeem' && request.method === 'POST') {
+    if (!env.GOOGLE_KEY_SECRET) return fail(503, 'Google-Anmeldung ist nicht eingerichtet');
+    if (!/^[\w-]{43}$/.test(String(body.verifier || ''))) return fail(400, 'Ungültige Anfrage');
+    const nonce = await sha(body.verifier);
+    const ticket = await db.prepare('SELECT * FROM google_tickets WHERE nonce = ? AND created > ?').bind(nonce, Date.now() - 600_000).first();
+    if (!ticket) return reply({ pending: true }, 202);
+    let link = await db.prepare('SELECT user_id FROM google WHERE sub = ?').bind(ticket.sub).first();
+    let isNew = false;
+    if (!link) {
+      if (env.INVITE && String(body.invite || '').trim().toLowerCase() !== env.INVITE.trim().toLowerCase()) return fail(403, 'Für ein neues Konto brauchst du das Einladungswort', { needInvite: true });
+      if (await db.prepare('SELECT 1 FROM users WHERE email = ?').bind(ticket.email).first()) return fail(409, 'Zu dieser E-Mail gibt es schon ein Konto mit Passwort. Melde dich damit an.');
+      const salt = rand();
+      await db.prepare('INSERT INTO users (email, salt, hash, fails, locked_until) VALUES (?, ?, ?, 0, 0)').bind(ticket.email, salt, rand()).run(); // kein Passwort möglich
+      const created = await db.prepare('SELECT id FROM users WHERE email = ?').bind(ticket.email).first();
+      await db.prepare('INSERT INTO google (sub, user_id) VALUES (?, ?)').bind(ticket.sub, created.id).run();
+      link = { user_id: created.id };
+      isNew = true;
+    }
+    await db.prepare('DELETE FROM google_tickets WHERE nonce = ?').bind(nonce).run();
+    return reply({ token: await newSession(env, link.user_id), key: await googleKey(env, ticket.sub), email: ticket.email, isNew });
+  }
+
   // Freigaben lesen geht ohne Konto: Kennung ist nicht erratbar, Inhalt verschlüsselt.
   const share = path.match(/^\/share\/([\w-]{22})$/);
   if (share && request.method === 'GET') {
@@ -134,7 +181,7 @@ async function handle(request, env) {
     }
   }
   if (path === '/account' && request.method === 'DELETE') {
-    for (const t of ['shares', 'data', 'sessions', 'recovery']) await db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
+    for (const t of ['shares', 'data', 'sessions', 'recovery', 'google']) await db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid).run();
     await db.prepare('DELETE FROM users WHERE id = ?').bind(uid).run();
     return reply({ ok: true });
   }

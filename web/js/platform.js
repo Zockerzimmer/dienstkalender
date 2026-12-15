@@ -15,7 +15,7 @@ export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
 export const openSetting = (which) => A?.openSetting(which);
 export const testAlarm = () => A?.testAlarm();
 export const appVersion = () => A?.version?.() || 0;
-export const openUrl = (url) => A?.openUrl(url);
+export const openUrl = (url) => (A ? A.openUrl(url) : window.open(url, '_blank'));
 
 // Googles Texterkennung: je Bild der gelesene Text; null, wenn es sie hier nicht gibt
 let ocrId = 0;

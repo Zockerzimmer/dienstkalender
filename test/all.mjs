@@ -279,3 +279,49 @@ test('WhatsApp: Änderungen erkennen und Nummern prüfen', async () => {
   assert.equal(W.phoneDigits('0043 664 1234567'), '436641234567');
   assert.equal(W.phoneDigits('12'), '');
 });
+
+test('Server: Anmeldung mit Google (Token geprüft, Schlüssel vom Server, Einladungswort für neue Konten)', async () => {
+  const { default: worker } = await import('../server/worker.js');
+  const { d1 } = await import('../server/local.mjs');
+  const { generateKeyPairSync, createSign, createHash } = await import('node:crypto');
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const token = (claims, key = privateKey) => {
+    const head = enc({ alg: 'RS256', kid: 'k1', typ: 'JWT' }) + '.' + enc({ iss: 'https://accounts.google.com', aud: 'client-1', sub: 'g-123', email: 'Mama@Example.Test', email_verified: true, exp: Math.floor(Date.now() / 1000) + 600, ...claims });
+    return head + '.' + createSign('RSA-SHA256').update(head).sign(key).toString('base64url');
+  };
+  const env = { DB: d1(), GOOGLE_CLIENT_ID: 'client-1', GOOGLE_KEY_SECRET: 'geheim', GOOGLE_JWKS: JSON.stringify({ keys: [jwk] }), INVITE: 'Wort' };
+  const call = async (path, body) => { const r = await worker.fetch(new Request('http://x/api' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body) }), env); return { status: r.status, json: await r.json() }; };
+  const verifier = 'v'.repeat(43), nonce = createHash('sha256').update(verifier).digest('hex');
+
+  assert.equal((await call('/config')).json.google, 'client-1');
+  assert.equal((await call('/google/callback', { id_token: token({ nonce }, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey) })).status, 401); // fremde Signatur
+  assert.equal((await call('/google/callback', { id_token: token({ nonce, aud: 'anderer' }) })).status, 401);
+  assert.equal((await call('/google/callback', { id_token: token({ nonce, exp: 1 }) })).status, 401);
+  assert.equal((await call('/google/callback', { id_token: token({ nonce, email_verified: false }) })).status, 401);
+  assert.equal((await call('/google/redeem', { verifier })).status, 202); // noch nichts angekommen
+  assert.equal((await call('/google/callback', { id_token: token({ nonce }) })).status, 200);
+  assert.equal((await call('/google/redeem', { verifier: 'w'.repeat(43) })).status, 202); // falsches Geheimnis
+  assert.equal((await call('/google/redeem', { verifier })).status, 403); // neues Konto: Einladungswort fehlt
+  const got = await call('/google/redeem', { verifier, invite: 'wort' });
+  assert.equal(got.status, 200);
+  assert.equal(got.json.email, 'mama@example.test');
+  assert.ok(got.json.isNew && got.json.token && got.json.key);
+  assert.equal((await call('/google/redeem', { verifier, invite: 'wort' })).status, 202); // nur einmal einlösbar
+
+  // zweite Anmeldung: gleiches Konto, gleicher Schlüssel, ohne Einladungswort
+  const v2 = 'x'.repeat(43);
+  await call('/google/callback', { id_token: token({ nonce: createHash('sha256').update(v2).digest('hex') }) });
+  const again = await call('/google/redeem', { verifier: v2 });
+  assert.equal(again.json.key, got.json.key);
+  assert.equal(again.json.isNew, false);
+  const mine = await worker.fetch(new Request('http://x/api/data', { headers: { authorization: 'Bearer ' + again.json.token } }), env);
+  assert.equal(mine.status, 200);
+
+  // Konto mit Passwort zur selben E-Mail wird nicht übernommen
+  await worker.fetch(new Request('http://x/api/register', { method: 'POST', body: JSON.stringify({ email: 'andere@example.test', auth: 'y'.repeat(43), invite: 'Wort' }) }), env);
+  const v3 = 'z'.repeat(43);
+  await call('/google/callback', { id_token: token({ nonce: createHash('sha256').update(v3).digest('hex'), sub: 'g-999', email: 'andere@example.test' }) });
+  assert.equal((await call('/google/redeem', { verifier: v3, invite: 'wort' })).status, 409);
+});

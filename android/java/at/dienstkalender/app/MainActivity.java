@@ -286,8 +286,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openUrl(String url) {
-            // nur Downloads von GitHub im Browser öffnen
-            if (url.startsWith("https://github.com/")) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            // nur GitHub (Download) und die Google-Anmeldung im Browser öffnen
+            if (url.startsWith("https://github.com/") || url.startsWith("https://accounts.google.com/o/oauth2/")) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         }
 
         @JavascriptInterface

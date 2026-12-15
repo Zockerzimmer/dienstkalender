@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Dienstkalender – Anmeldung</title>
+<style>body{font:1.1rem system-ui,sans-serif;background:#14171c;color:#eef0f3;display:grid;place-items:center;min-height:100vh;margin:0;padding:1.5rem;text-align:center}</style>
+</head>
+<body>
+<p id="m">Einen Moment …</p>
+<script>
+// Google schickt das Anmelde-Token hinter dem # hierher. Es geht an den Server und von dort ins Konto der App.
+(async () => {
+  const m = document.getElementById('m');
+  const token = new URLSearchParams(location.hash.slice(1)).get('id_token');
+  history.replaceState(null, '', location.pathname);
+  if (!token) { m.textContent = 'Die Anmeldung wurde nicht abgeschlossen. Du kannst dieses Fenster schließen und es in der App nochmal versuchen.'; return; }
+  try {
+    const res = await fetch('/api/google/callback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id_token: token }) });
+    m.textContent = res.ok ? '✓ Angemeldet. Geh jetzt zurück zur App Dienstkalender.' : 'Das hat nicht geklappt. Bitte in der App nochmal versuchen.';
+  } catch { m.textContent = 'Keine Verbindung. Bitte in der App nochmal versuchen.'; }
+})();
+</script>
+</body>
+</html>

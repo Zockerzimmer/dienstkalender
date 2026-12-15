@@ -600,16 +600,62 @@ async function checkUpdate() {
 }
 
 // ----- Teilen -----
+let serverConfig = null, googleWait = null;
+async function loadConfig() {
+  if (serverConfig) return;
+  serverConfig = {};
+  try { serverConfig = await S.api(data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER), '/config'); } catch { serverConfig = {}; }
+  if (sheetStack.length) redraw();
+}
+
+// Mit Google anmelden: Browser öffnen, dann auf das Ergebnis warten
+async function googleLogin() {
+  const server = data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER);
+  const invite = ($('[name=invite]')?.value || '').trim();
+  if (!googleWait) {
+    const g = await S.googleStart(server, serverConfig.google);
+    googleWait = { ...g, server, tries: 0 };
+    P.openUrl(g.url);
+  }
+  const wait = googleWait;
+  redraw();
+  while (googleWait === wait && wait.tries++ < 150) {
+    let got;
+    try { got = await S.googleRedeem(server, wait.verifier, invite || wait.invite); } catch (e) {
+      if (e.needInvite) { wait.invite = ''; wait.needInvite = true; redraw(); return; }
+      googleWait = null; redraw(); throw e;
+    }
+    if (got) {
+      googleWait = null;
+      account = { ...got, isNew: undefined };
+      data.settings.server = server;
+      saveAccount();
+      await sync();
+      redraw();
+      toast(got.isNew ? 'Konto angelegt.' : 'Angemeldet.');
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  if (googleWait === wait) { googleWait = null; redraw(); toast('Die Anmeldung hat zu lange gedauert. Bitte nochmal versuchen.'); }
+}
+
 function sharingSheet() {
   if (!account) {
-    return ['Konto', `<form id="loginform"><div class="card muted">Einmal anlegen. Deine Daten werden auf deinem Handy verschlüsselt, der Server kann sie nicht lesen. Beim Anlegen bekommst du einen <b>Wiederherstellungscode</b>. Ohne Passwort und ohne diesen Code sind die Online-Daten verloren.</div>
+    loadConfig();
+    const google = serverConfig?.google
+      ? (googleWait
+        ? `<div class="card">${googleWait.needInvite ? 'Für ein neues Konto brauchst du das <b>Einladungswort</b>. Trag es unten ein und tippe dann nochmal auf „Mit Google anmelden“.' : 'Melde dich im Browser bei Google an. Danach kommst du hierher zurück. Das geht von selbst weiter.'}<div class="row" style="margin-top:.6rem">${googleWait.needInvite ? '<button class="primary" data-a="google">Mit Google anmelden</button>' : ''}<button data-a="googlecancel">Abbrechen</button></div></div>`
+        : `<button class="primary" data-a="google" style="width:100%">Mit Google anmelden</button><div class="muted" style="margin:.4rem 0 1rem">Kein Passwort nötig. Dein Google-Konto ist dann dein Schlüssel. Die Daten sind auf dem Server gesichert, aber nicht gegen den Betreiber des Servers verschlüsselt.</div><h2>Oder mit E-Mail und Passwort</h2>`)
+      : '';
+    return ['Konto', google + `<form id="loginform"><div class="card muted">Einmal anlegen. Deine Daten werden auf deinem Handy verschlüsselt, der Server kann sie nicht lesen. Beim Anlegen bekommst du einen <b>Wiederherstellungscode</b>. Ohne Passwort und ohne diesen Code sind die Online-Daten verloren.</div>
       <label class="field">Adresse des Servers<input name="server" type="url" required placeholder="https://…" value="${esc(data.settings.server || (location.hostname === 'localhost' ? location.origin : DEFAULT_SERVER))}"></label>
       <label class="field">E-Mail<input name="email" type="email" required autocomplete="username"></label>
       <label class="field">Passwort (mindestens 10 Zeichen)<input name="password" type="password" minlength="10" required autocomplete="current-password"></label>
       <label class="field">Einladungswort (nur beim Anlegen eines Kontos)<input name="invite" autocomplete="off" autocapitalize="off"></label>
       <div class="row"><button class="primary" type="submit" value="login">Anmelden</button><button type="submit" value="register">Konto anlegen</button></div></form><button class="small" data-a="forgot">Passwort vergessen?</button>`];
   }
-  return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button><button class="small" data-a="newrecovery">Wiederherstellungscode ${account.recovery ? 'neu' : 'erstellen'}</button></div>${account.recovery ? '' : '<div class="warn">Noch kein Wiederherstellungscode.</div>'}</div>
+  return ['Konto & Teilen', `<div class="card">${esc(account.email)}<div class="muted">${account.synced ? 'Zuletzt gesichert: ' + esc(new Date(account.synced).toLocaleString('de-AT')) : 'Noch nicht gesichert'}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="syncnow">Jetzt sichern</button><button class="small" data-a="logout">Abmelden</button>${account.google ? '' : `<button class="small" data-a="newrecovery">Wiederherstellungscode ${account.recovery ? 'neu' : 'erstellen'}</button>`}</div>${account.google ? '<div class="muted">Angemeldet mit Google. Ein Passwort oder Code ist nicht nötig.</div>' : account.recovery ? '' : '<div class="warn">Noch kein Wiederherstellungscode.</div>'}</div>
     <h2>Meine Codes</h2>${data.shares.map((s) => `<div class="card"><b>${esc(s.name)}</b><div class="detail">${esc(s.groups.map((g) => C.GROUPS[g]).join(', '))}</div><div class="row" style="margin-top:.5rem"><button class="small primary" data-a="sendshare" data-v="${s.id}">Link senden</button><button class="small" data-a="editshare" data-v="${s.id}">Ändern</button><button class="small danger" data-a="delshare" data-v="${s.id}">Sperren</button></div></div>`).join('')}
     <button class="primary" data-a="editshare" data-v="">+ Neuer Code</button>${data.shares.length > 1 ? '<button data-a="links" style="margin-top:.5rem">Link mit mehreren Codes</button>' : ''}`];
 }
@@ -786,6 +832,8 @@ const actions = {
   sharing: () => openSheet(sharingSheet),
   editshare: (el) => openSheet(shareSheet(el.dataset.v)),
   links: () => openSheet(linksSheet),
+  google: () => googleLogin(),
+  googlecancel: () => { googleWait = null; redraw(); },
   whatsapp: () => openSheet(waSheet),
   wamonth: (el) => { waMonth = el.dataset.v; redraw(); },
   wasend: async (el) => {
