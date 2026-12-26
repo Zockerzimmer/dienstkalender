@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/cell"
+    android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:padding="1dp">
+    <TextView android:id="@+id/day" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center"
+        android:includeFontPadding="false" android:textSize="10dp" android:textColor="@color/widget_muted" android:maxLines="1" />
+    <TextView android:id="@+id/chip" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:paddingTop="1dp" android:paddingBottom="1dp"
+        android:includeFontPadding="false" android:textSize="11dp" android:textStyle="bold" android:maxLines="1" />
+</LinearLayout>

@@ -100,6 +100,22 @@ export function removeEntry(data, date, entryId) {
   day.updated = Date.now();
 }
 
+// Anderer Dienst statt dieses. Die Gutschrift (NG) des alten geht mit, auch wenn sie aus Shifter kommt und nicht als automatisch markiert ist.
+export function replaceEntry(data, date, entryId, typeId = '') {
+  const old = getDay(data, date).entries.find((e) => e.id === entryId);
+  if (!old) return;
+  removeEntry(data, date, entryId);
+  const day = data.days[date], needed = new Set(day.entries.flatMap((e) => typeById(data, e.type)?.extras || []));
+  const extras = (typeById(data, old.type)?.extras || []).filter((id) => !needed.has(id));
+  day.entries = day.entries.filter((e) => !extras.includes(e.type));
+  if (typeId) addEntry(data, date, typeId);
+}
+// Selbst eingetragen, also mehr als die Vorlage des Dienstes?
+export function hasOwnDetails(data, entry) {
+  const plain = (list) => JSON.stringify((list || []).map((x) => [x.time || '', x.label || '', String(x.count ?? ''), x.note || '', !!x.alarm, !!x.vib]));
+  return !!(entry.overtime || entry.early || (entry.tasks?.length && plain(entry.tasks) !== plain(typeById(data, entry.type)?.taskTemplate)));
+}
+
 export function entryMinutes(data, entry) {
   const t = typeById(data, entry.type);
   if (!t) return 0;
@@ -236,6 +252,14 @@ export const holiday = (date) => holidaysOf(Number(date.slice(0, 4)))[date] || '
 const BUSY = ['dienst', 'fortbildung', 'team'];
 const busyEntries = (data, d) => getDay(data, d).entries.filter((e) => BUSY.includes(typeById(data, e.type)?.group));
 
+// Erster Dienst nach einem Tag, im eigenen oder in einem geteilten Plan: { date, type } oder null
+export function nextDuty(plan, after = today()) {
+  const types = new Map(plan.types.map((t) => [t.id, t]));
+  const duty = (d) => plan.days[d].entries.map((e) => types.get(e.type)).find((t) => BUSY.includes(t?.group) && !/nachtdienstguthaben/i.test(t.name));
+  const date = Object.keys(plan.days).filter((d) => d > after && duty(d)).sort()[0];
+  return date ? { date, type: duty(date) } : null;
+}
+
 // Die nächsten freien Tage: { duties: Arbeitstage bis dahin (ab heute), from, to, next: erster Dienst danach }.
 // Leere Tage nach dem letzten eingetragenen Dienst zählen nicht: da fehlt nur der Plan.
 // Ein Tag, an dem in der Früh noch ein Nachtdienst endet, ist nicht frei.
@@ -312,6 +336,9 @@ export function skippedAlarms(data, now = Date.now()) {
   return Object.keys(skipped).length ? allAlarms(data, now, 90).filter((a) => a.kind === 'alarm' && skipped[a.key] === a.at) : [];
 }
 
+// So zeigt das Vollbild beim Klingeln den Dienst
+const look = (t) => ({ code: t.short || t.name, color: t.color, ink: t.textColor, time: t.start && t.start !== t.end ? `ab ${t.start}` : '' });
+
 function allAlarms(data, now, daysAhead) {
   const out = [];
   const start = iso(new Date(now));
@@ -326,7 +353,7 @@ function allAlarms(data, now, daysAhead) {
         alarmTimes(t, a, date).forEach((ms, n) => out.push({
           key: `s|${e.id}|${a.id}|${n}`, at: ms, kind: 'alarm',
           title: `${t.short || t.name} · ${a.anchor === 'fixed' ? 'Wecker' : ANCHORS[a.anchor]}`,
-          note: a.note || '', ...(a.vib ? { vib: true } : {}),
+          note: a.note || '', ...(a.vib ? { vib: true } : {}), ...look(t),
         }));
       }
       const s = minutes(t.start);
@@ -334,7 +361,7 @@ function allAlarms(data, now, daysAhead) {
         if (!task.alarm || !task.time) continue;
         let m = minutes(task.time);
         if (s !== null && m < s && spanOverMidnight(t)) m += 1440;
-        out.push({ key: `t|${e.id}|${task.id}`, at: at(date, m), kind: 'alarm', title: `${task.label}${task.count ? ` (${task.count}×)` : ''}`, note: task.note || '', ...(task.vib ? { vib: true } : {}) });
+        out.push({ key: `t|${e.id}|${task.id}`, at: at(date, m), kind: 'alarm', title: `${task.label}${task.count ? ` (${task.count}×)` : ''}`, note: task.note || '', ...(task.vib ? { vib: true } : {}), ...look(t) });
       }
     }
     for (const r of day.reminders || []) {
@@ -397,7 +424,21 @@ export function tick(item, key, id, on) {
 // ---------- Suche im ganzen Kalender ----------
 
 // Treffer je Tag: Dienste, Termine, ToDos, Geburtstage, Feiertage, Aufgaben und Erinnerungen; dazu Notizen ohne Datum
-export function searchAll(data, query, now = today()) {
+// pick statt Text: { type: Schichtart } | { vacation: true } | { kind: 'birthday' }
+export function searchAll(data, query, now = today(), pick = null) {
+  const byDate = (hits) => {
+    hits.sort((a, b) => a.date.localeCompare(b.date));
+    // mehrere Schichten eines Tages (Nachtdienst und Gutschrift) in einer Zeile
+    const lines = [];
+    for (const h of hits) { const last = lines[lines.length - 1]; if (h.types && last?.types && last.date === h.date) { last.types.push(...h.types); last.text = [last.text, h.text].filter(Boolean).join(' · '); } else lines.push(h); }
+    return { coming: lines.filter((h) => h.date >= now), past: lines.filter((h) => h.date < now).reverse() };
+  };
+  if (pick) {
+    const hits = [];
+    if (pick.kind) for (const o of itemsBetween(data, addDays(now, -366), addDays(now, 366))) { if (o.item.kind === pick.kind) hits.push({ date: o.date, occ: o }); }
+    else for (const [date, day] of Object.entries(data.days)) for (const e of day.entries) { const t = typeById(data, e.type); if (t && (pick.vacation ? isVacation(t) : t.id === pick.type)) hits.push({ date, types: [t], text: '' }); }
+    return { ...byDate(hits), notes: [] };
+  }
   const q = query.trim().toLowerCase();
   if (!q) return { coming: [], past: [], notes: [] };
   const has = (s) => String(s || '').replace(/<[^>]*>/g, ' ').toLowerCase().includes(q);
@@ -408,14 +449,47 @@ export function searchAll(data, query, now = today()) {
   for (const [date, day] of Object.entries(data.days)) {
     for (const e of day.entries) {
       const tasks = (e.tasks || []).filter((x) => q.length > 1 && (has(x.label) || has(x.note)));
-      if (typeHit.has(e.type) || tasks.length) hits.push({ date, type: typeById(data, e.type), text: tasks.map((x) => [x.time, x.label, x.note].filter(Boolean).join(' ')).join(' · ') });
+      if (typeHit.has(e.type) || tasks.length) hits.push({ date, types: [typeById(data, e.type)].filter(Boolean), text: tasks.map((x) => [x.time, x.label, x.note].filter(Boolean).join(' ')).join(' · ') });
     }
     for (const r of day.reminders || []) if (has(r.note)) hits.push({ date, text: '🔔 ' + r.note });
   }
   for (const o of itemsBetween(data, '2000-01-01', addDays(now, 366))) if (itemHit(o)) hits.push({ date: o.date, occ: o });
   for (let y = Number(now.slice(0, 4)) - 1; y <= Number(now.slice(0, 4)) + 1; y++) for (const [date, name] of Object.entries(holidaysOf(y))) if (q.length > 1 && has(name)) hits.push({ date, text: name });
-  hits.sort((a, b) => a.date.localeCompare(b.date));
-  return { coming: hits.filter((h) => h.date >= now), past: hits.filter((h) => h.date < now).reverse(), notes: notes(data).filter((i) => itemHit({ item: i, title: i.title, detail: i.detail })) };
+  return { ...byDate(hits), notes: notes(data).filter((i) => itemHit({ item: i, title: i.title, detail: i.detail })) };
+}
+
+// „Zahnarzt 14.1. 10:30“ -> { title, date, time }; was nicht dasteht, ist ''. Ohne Tag und Uhrzeit: null.
+const MONTHS = ['j[äa]n(?:ner|uar)?', 'feb(?:er|ruar)?', 'm[äa]rz', 'apr(?:il)?', 'mai', 'juni?', 'juli?', 'aug(?:ust)?', 'sep(?:t(?:ember)?)?', 'okt(?:ober)?', 'nov(?:ember)?', 'dez(?:ember)?'];
+const WEEKDAYS = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
+export function parseEntry(text, now = today()) {
+  let rest = String(text), date = '', time = '';
+  const L = '(?<![\\p{L}\\d.,:])', R = '(?![\\p{L}\\d])', pre = `(?:(?:am|den|ab)\\s+)?(?:(?:${WEEKDAYS.join('|')}|mo|di|mi|do|fr|sa|so)\\.?,?\\s+)?(?:den\\s+)?`;
+  // „bis Freitag“ ist der Tag, „für/vom/nach Freitag“ gehört zum Titel und bleibt unangetastet
+  const find = (pattern, use) => { const m = new RegExp(`${L}(?:bis\\s+(?:(?:zum|am)\\s+)?)?${pattern}`, 'iu').exec(rest); if (!m || /(?<![\p{L}])(?:für|vom|von|nach|vor|seit)\s+(?:den\s+|dem\s+)?$/iu.test(rest.slice(0, m.index)) || !use(m)) return false; rest = rest.slice(0, m.index) + ' ' + rest.slice(m.index + m[0].length); return true; };
+  const day = (d, m, y) => {
+    let year = y ? Number(y) + (y.length === 2 ? 2000 : 0) : Number(now.slice(0, 4));
+    const make = () => `${year}-${pad(m)}-${pad(d)}`, ok = () => m >= 1 && m <= 12 && d >= 1 && d <= new Date(year, m, 0).getDate();
+    if (!y && (!ok() || make() < now)) year++; // ohne Jahr ist der nächste gemeint
+    if (!ok()) return false;
+    date = make();
+    return true;
+  };
+  find(`${pre}(\\d{1,2})\\.\\s?(\\d{1,2})\\.(?:\\s?(\\d{4}|\\d{2})(?![\\d:.]|\\s*uhr))?`, (m) => day(Number(m[1]), Number(m[2]), m[3]))
+    // „14.1 10:30“ ohne zweiten Punkt: nur mit Uhrzeit dahinter oder „am“/Wochentag davor, sonst wäre auch „3.5 %“ ein Tag
+    || find(`${pre}(\\d{1,2})\\.(\\d{1,2})(?=,?\\s+(?:um\\s+)?\\d{1,2}(?::\\d{2}|(?:\\.\\d{2})?\\s*uhr))`, (m) => day(Number(m[1]), Number(m[2])))
+    || find(`(?:am\\s+|(?:${WEEKDAYS.join('|')}|mo|di|mi|do|fr|sa|so)\\.?,?\\s+)(\\d{1,2})\\.(\\d{1,2})(?![\\d.:]|\\s*(?:uhr|€|%))`, (m) => day(Number(m[1]), Number(m[2])))
+    || find(`${pre}(\\d{1,2})\\.?\\s?(${MONTHS.join('|')})${R}\\.?(?:\\s(\\d{4})${R})?`, (m) => day(Number(m[1]), MONTHS.findIndex((x) => new RegExp(`^(?:${x})$`, 'iu').test(m[2])) + 1, m[3]))
+    || find(`(übermorgen|heute|(?<!(?:am|jeden|guten|diesen)\\s)morgen)${R}`, (m) => { date = addDays(now, { heute: 0, morgen: 1 }[m[1].toLowerCase()] ?? 2); return true; })
+    || find(`(?<!(?:jeden|jeder|jede)\\s)(?:am\\s+)?(?:(?:nächsten|kommenden|diesen)\\s+)?(${WEEKDAYS.join('|')})${R}`, (m) => { date = addDays(now, ((WEEKDAYS.indexOf(m[1].toLowerCase()) - parse(now).getDay() + 6) % 7) + 1); return true; });
+  const clock = (h, min) => { if (h > 23 || min > 59) return false; time = `${pad(h)}:${pad(min)}`; return true; };
+  // Von-bis-Zeiten bleiben im Titel stehen, es gibt nur eine Uhrzeit
+  const alone = '(?!\\s*(?:-|–|bis)\\s*\\d)';
+  if (!/\d\s*(?:uhr\s*)?(?:-|–|bis)\s*\d/i.test(rest)) find(`(?:um\\s+)?(\\d{1,2}):(\\d{2})(?!\\d)(?:\\s*uhr${R})?${alone}`, (m) => clock(Number(m[1]), Number(m[2])))
+    || find(`(?:um\\s+)?(\\d{1,2})(?:\\.(\\d{2}))?\\s*uhr${R}(?:\\s(\\d{2})(?![\\d.]))?`, (m) => clock(Number(m[1]), Number(m[2] || m[3] || 0)))
+    || find(`um\\s+(\\d{1,2})(?:\\.(\\d{2}))?(?![\\d.:€%]|\\s*(?:€|euro))${R}`, (m) => clock(Number(m[1]), Number(m[2] || 0)));
+  if (!date && !time) return null;
+  const title = rest.replace(/\s+/g, ' ').replace(/\s+([,.])/g, '$1').replace(/^[\s,–-]+|[\s,–-]+$/g, '');
+  return { title: title || String(text).trim(), date, time };
 }
 
 // Die Wecker reichen 90 Tage und werden beim Öffnen erneuert. Wer 6 Wochen nicht öffnet, wird erinnert.
@@ -492,7 +566,7 @@ export function buildShare(data, cfg, now = today()) {
       const bday = cfg.birthdays && o.item.kind === 'birthday' && !o.item.private;
       // „Familie“: je Eintrag und je Code freizugeben; ToDos nie
       const family = cfg.family && o.item.family && (o.item.kind === 'event' || o.item.kind === 'birthday') && !o.item.private;
-      if (work || bday || family) items.push({ date: o.date, time: o.item.time || '', title: o.title, kind: o.item.kind });
+      if (work || bday || family) items.push({ date: o.date, time: o.item.time || '', title: o.title, kind: o.item.kind, ...(cfg.notes && o.detail ? { detail: o.detail } : {}) });
     }
   }
   return { owner: cfg.ownerName || '', label: cfg.name, updated: Date.now(), from, to, types: [...types.values()], days, items };
@@ -505,6 +579,24 @@ export function planDay(plan, date) {
     shifts: (plan.days[date]?.entries || []).map((e) => types.get(e.type)).filter(Boolean),
     items: plan.items.filter((i) => i.date === date),
   };
+}
+
+// Was hat sich in einem geteilten Plan seit dem letzten Öffnen geändert, ab heute?
+// { days: { Tag: was vorher dort stand (wie planDay) }, months: [neu eingetragene Monate] }
+// seen: noch nicht angesehene Änderungen von früher; der älteste Stand zählt, bis der Tag angesehen wurde.
+export function planChanges(old, plan, seen = null, from = today()) {
+  const timed = (p) => p.types.some((t) => t.start), times = timed(old) && timed(plan);
+  const sig = ({ shifts, items }) => JSON.stringify([shifts.map((t) => [t.short, t.name, times ? fullTimes(t) : '']).sort(), items.map((x) => [x.time, x.title, x.detail || '']).sort()]);
+  const months = (p) => new Set(Object.keys(p.days).map((d) => d.slice(0, 7)));
+  const before = months(old), fresh = new Set([...(seen?.months || []), ...[...months(plan)].filter((m) => !before.has(m) && m + '-31' >= from)]);
+  const all = new Set([...Object.keys(old.days), ...Object.keys(plan.days), ...old.items.map((x) => x.date), ...plan.items.map((x) => x.date), ...Object.keys(seen?.days || {})]);
+  const days = {};
+  for (const d of [...all].sort()) {
+    if (d < from || (d > old.to && !seen?.days[d]) || fresh.has(d.slice(0, 7))) continue;
+    const was = seen?.days[d] || planDay(old, d);
+    if (sig(was) !== sig(planDay(plan, d))) days[d] = { shifts: was.shifts, items: was.items };
+  }
+  return { days, months: [...fresh].filter((m) => m >= from.slice(0, 7) && months(plan).has(m)).sort() };
 }
 
 // Läuft noch der Nachtdienst von gestern? Dann dessen Schichtart.
@@ -539,11 +631,127 @@ export function widgetData(plan, title, stamp = 0, from = today(), count = 45) {
   return { title, stamp, days };
 }
 
+// Für das Monats-Widget: { until: letzter Monat, months: { Tag: [Kürzel, Farbe, Schrift, Urlaub] } }, dieser Monat und die nächsten zwei
+export function widgetMonths(plan, from = today()) {
+  const start = from.slice(0, 7), until = nextMonth(start, 2), months = {};
+  for (let d = start + '-01'; d.slice(0, 7) <= until; d = addDays(d, 1)) {
+    const { shifts } = planDay(plan, d), main = shifts.find((t) => isVacation(t)) || shifts[0];
+    if (main) months[d] = [(main.short || main.name) + (shifts.length > 1 && !isVacation(main) && shifts.slice(1).some((t) => shortTimes(t).length) ? '+' : ''), main.color, main.textColor, isVacation(main) ? 1 : 0];
+  }
+  return { until, months };
+}
+
 // ---------- Zusammenführen zweier Stände (zwei Geräte) ----------
 
-export function merge(local, remote) {
+// Tage und Einträge tragen je ihre eigene Zeit (updated). Diese Teile bekommen sie über data.stamps.
+const SECTIONS = ['types', 'settings', 'shares', 'received', 'taskLabels'];
+export const sectionKeys = (data) => Object.fromEntries(SECTIONS.map((k) => [k, JSON.stringify(k === 'received' ? (data[k] || []).map((r) => r.code) : data[k])]));
+// stampsAt zeigt, ob die Zeiten noch stimmen: eine ältere App-Version schreibt nur data.updated fort
+const stampOf = (data, k) => (data.stamps && data.stampsAt === data.updated ? data.stamps[k] || 0 : data.updated || 0);
+
+// Vor dem Speichern: geänderte Teile bekommen die Zeit von jetzt. before: sectionKeys vom letzten Mal
+export function stampSections(data, before, now = Date.now()) {
+  const keys = sectionKeys(data);
+  data.stamps = Object.fromEntries(SECTIONS.map((k) => [k, keys[k] === before[k] ? stampOf(data, k) : now]));
+  data.updated = data.stampsAt = now;
+  return keys;
+}
+
+// Nach Rückgängig oder Wiederherstellen gilt der alte Stand als neu geändert, sonst holt der Abgleich alles wieder zurück
+export function stampReplaced(before, data, now = Date.now()) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  for (const d of new Set([...Object.keys(before.days), ...Object.keys(data.days)])) if (!same(before.days[d], data.days[d])) getDay(data, d, true).updated = now;
+  for (const id of new Set([...Object.keys(before.items), ...Object.keys(data.items)])) {
+    if (!same(before.items[id], data.items[id])) data.items[id] = data.items[id] ? { ...data.items[id], updated: now } : { id, deleted: true, updated: now };
+  }
+}
+
+// first: Dieses Gerät meldet sich zum ersten Mal an. Dann gelten Schichtarten, Einstellungen und Codes aus dem Konto,
+// auch wenn hier schon etwas eingerichtet wurde.
+export function merge(local, remote, { first = false } = {}) {
+  let days = local.days;
+  const out = { ...remote };
+  if (first) {
+    const key = (t) => String(t.short || t.name || '').trim().toLowerCase();
+    const byKey = new Map(remote.types.map((t) => [key(t), t.id])), ids = new Set(remote.types.map((t) => t.id));
+    const used = new Set(Object.values(local.days).flatMap((d) => d.entries.map((e) => e.type)));
+    const swap = new Map(), extra = [];
+    for (const t of local.types) {
+      if (ids.has(t.id)) continue;
+      if (byKey.has(key(t))) swap.set(t.id, byKey.get(key(t)));
+      else if (used.has(t.id) || !String(t.id).startsWith('std-')) extra.push(t); // unbenutzte Standard-Dienste braucht das Konto nicht
+    }
+    const to = (id) => swap.get(id) || id;
+    out.types = [...remote.types, ...extra.map((t) => ({ ...t, extras: (t.extras || []).map(to) }))];
+    days = Object.fromEntries(Object.entries(local.days).map(([d, day]) => [d, { ...day, entries: day.entries.map((e) => ({ ...e, type: to(e.type), ...(e.auto ? { auto: to(e.auto) } : {}) })) }]));
+    const codes = new Set(remote.received.map((r) => r.code));
+    out.received = [...remote.received, ...local.received.filter((r) => !codes.has(r.code))];
+  } else for (const k of SECTIONS) out[k] = stampOf(remote, k) > stampOf(local, k) ? remote[k] : local[k];
   const pick = (a, b) => (!a ? b : !b ? a : (b.updated || 0) > (a.updated || 0) ? b : a);
   const map = (a = {}, b = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, pick(a[k], b[k])]));
-  const newer = (remote.updated || 0) > (local.updated || 0) ? remote : local;
-  return { ...newer, days: map(local.days, remote.days), items: map(local.items, remote.items) };
+  out.days = map(days, remote.days);
+  out.items = map(local.items, remote.items);
+  out.stamps = Object.fromEntries(SECTIONS.map((k) => [k, first ? stampOf(remote, k) : Math.max(stampOf(remote, k), stampOf(local, k))]));
+  out.updated = out.stampsAt = Math.max(remote.updated || 0, local.updated || 0);
+  return out;
+}
+
+// ---------- Zeiten im Kalender ----------
+
+// Kurze Arbeitszeiten für das Farbfeld: ['7–13', '16:30–20']. Leer bei Urlaub, Zeitausgleich und
+// Nachtdienstguthaben: deren Zeiten sind nur eine Gutschrift.
+export function shortTimes(t) {
+  if (!t?.start || !t.end || t.start === t.end || ['urlaub', 'za'].includes(t.group) || /nachtdienstguthaben/i.test(t.name) || /^ng$/i.test(t.short || '')) return [];
+  const f = (x) => { const [h, m] = x.split(':'); return Number(h) + (m === '00' ? '' : ':' + m); };
+  return [f(t.start) + '–' + f(t.end), ...(t.start2 && t.end2 && t.start2 !== t.end2 ? [f(t.start2) + '–' + f(t.end2)] : [])];
+}
+// Volle Uhrzeiten: „07:00–13:00 / 16:30–20:00“
+export const fullTimes = (t) => (t?.start && t.end && t.start !== t.end ? `${t.start}–${t.end}${t.start2 && t.end2 ? ` / ${t.start2}–${t.end2}` : ''}` : '');
+
+// ---------- Dienst verschieben oder tauschen ----------
+
+// Dienste eines Tages, die man tauschen kann (Einträge aus dem Dienstplan, keine automatischen Gutschriften)
+export const movable = (data, date) => getDay(data, date).entries.filter((e) => !e.auto && ROSTER.includes(typeById(data, e.type)?.group) && !/nachtdienstguthaben/i.test(typeById(data, e.type).name));
+
+// entryId wandert von from nach to; otherId (ein Dienst am Zieltag) kommt dafür zurück. Aufgaben und Zusatzstunden gehen mit.
+export function moveEntry(data, from, to, entryId, otherId = '') {
+  if (from === to) return false;
+  const take = (date, id) => {
+    const day = getDay(data, date, true), e = day.entries.find((x) => x.id === id);
+    if (!e) return [];
+    const alone = !day.entries.some((x) => x !== e && x.type === e.type);
+    // aus Shifter übernommene Gutschriften sind nicht als automatisch markiert, gehören aber dazu
+    const extras = alone ? day.entries.filter((x) => x !== e && (x.auto ? x.auto === e.type : (typeById(data, e.type)?.extras || []).includes(x.type))) : [];
+    day.entries = day.entries.filter((x) => x !== e && !extras.includes(x));
+    return [e, ...extras];
+  };
+  const mine = take(from, entryId), theirs = otherId ? take(to, otherId) : [];
+  if (!mine.length) return false;
+  const put = (date, list) => {
+    const day = getDay(data, date, true);
+    list.forEach((e, i) => { if (!i || !day.entries.some((x) => x.type === e.type)) day.entries.push(e); });
+    day.updated = Date.now();
+  };
+  put(to, mine);
+  put(from, theirs);
+  return true;
+}
+
+// ---------- Stundenkonto ----------
+
+const monthEnd = (m) => iso(new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0, 12));
+export const nextMonth = (m, n = 1) => iso(new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1, 12)).slice(0, 7);
+
+// settings.hours: { from: 'JJJJ-MM', carry, target, months: { 'JJJJ-MM': soll } } in Minuten.
+// Ergebnis für einen Monat: { target, actual, diff, total }. Monate ohne Einträge zählen nicht: da fehlt nur der Plan.
+export function hoursAccount(data, month) {
+  const h = data.settings?.hours;
+  if (!h?.from || !h.target || month < h.from) return null;
+  let total = h.carry || 0, last;
+  for (let m = h.from; m <= month; m = nextMonth(m)) {
+    const s = statistics(data, m + '-01', monthEnd(m)), target = h.months?.[m] ?? h.target;
+    last = { target, actual: s.total, diff: s.count ? s.total - target : 0, planned: !!s.count };
+    total += last.diff;
+  }
+  return { ...last, total };
 }

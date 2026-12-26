@@ -56,6 +56,23 @@ function diffText(r) {
   return `${d.remove.map((e) => short(e.type)).join(' + ')} → ${d.add.map(short).join(' + ') || (d.remove.length ? 'entfällt' : '')}`;
 }
 
+// Vor dem Übernehmen: nur die Tage, an denen sich etwas ändert, alt und neu nebeneinander
+function changeList() {
+  const { C, data, badge, esc } = app;
+  const days = st.rows.map((r, i) => ({ r, i, d: diff(r), old: C.movable(data, r.date) })).filter((x) => x.d && (x.d.add.length || x.d.remove.length));
+  const planned = st.rows.some((r) => C.movable(data, r.date).length);
+  // Was nicht sicher gelesen oder weggelassen wurde, darf nicht als „stimmt überein“ gelten
+  const unclear = st.rows.filter((r) => unsure(r) || cellsOfRow(r).some((c) => isOpen(c) || c.ignored)).length;
+  const hint = unclear ? `<div class="warn">${unclear === 1 ? 'Ein Tag ist' : `${unclear} Tage sind`} nicht sicher gelesen oder ausgelassen. Dort kann sich noch etwas geändert haben: bitte mit dem Ausdruck vergleichen.</div>` : '';
+  if (!planned) return days.length ? `<div class="card">${days.length === 1 ? 'Ein Tag wird' : `${days.length} Tage werden`} neu eingetragen. In diesem Monat stand noch kein Dienst im Kalender.${hint}</div>` : '';
+  if (!days.length) return hint ? `<div class="card"><b>Bei den sicher gelesenen Tagen ändert sich nichts.</b>${hint}</div>` : '<div class="card">Keine Änderungen: Der Kalender stimmt schon mit dem Foto überein.</div>';
+  const none = '<span class="muted">frei</span>', show = (types) => types.filter(Boolean).map(badge).join(' ') || none;
+  return `<h2>${days.length === 1 ? 'Ein Tag ändert sich' : `${days.length} Tage ändern sich`}</h2><div class="card changes"><div class="chg-row muted"><span></span><span>bisher</span><span></span><span>neu</span></div>${days.map(({ r, i, d, old }) => {
+    const lost = d.remove.some((e) => e.tasks?.length || e.overtime || e.early);
+    return `<div class="chg-row" data-a="scanday" data-v="${i}" role="button" tabindex="0"><b>${esc(app.dfmt(r.date))}</b><span>${show(old.map((e) => C.typeById(data, e.type)))}</span><span aria-label="wird zu">→</span><span>${show([...old.filter((e) => !d.remove.includes(e)).map((e) => C.typeById(data, e.type)), ...d.add.map((id) => C.typeById(data, id))])}</span>${lost ? '<div class="detail">Eingetragene Aufgaben oder Mehrzeit an diesem Tag fallen weg.</div>' : ''}</div>`;
+  }).join('')}${hint}<div class="muted">Alle anderen Tage bleiben, wie sie sind. Stimmt etwas nicht, tippe auf den Tag.</div></div>`;
+}
+
 // Kürzel -> Schichtart: gemerkte Zuordnung, sonst gleiches Kürzel
 function setType(c) {
   const map = app.data.settings.scanMap || {}, id = Object.hasOwn(map, c.code) ? map[c.code] : '';
@@ -165,13 +182,13 @@ export function scanSheet() {
     const buttons = `<div class="row"><button data-a="scanturn" data-v="-1">⟲ Links drehen</button><button data-a="scanturn" data-v="1">⟳ Rechts drehen</button><button data-a="scanfile">Anderes Foto</button>${st.points.length ? '<button data-a="scanreset">Ecken neu setzen</button>' : ''}${st.matches?.length > 1 ? `<button data-a="scannext">Anderer Treffer (${st.match + 1}/${st.matches.length})</button>` : ''}</div>`;
     let result = '';
     if (st.rows && st.strip) {
-      const open = st.rows.filter(unsure).length, changes = st.rows.filter((r) => diffText(r));
+      const open = st.rows.filter(unsure).length;
       const missing = [...new Set(st.rows.flatMap((r) => [r.main, r.extra]).filter(isUnknown).map((c) => c.code))];
       result = `<h2>Deine Zeile, vergrößert</h2>
         <div class="card">${st.busy ? '<div class="muted">Wird neu gelesen …</div>' : st.guess ? `<div class="warn">${st.empty ? 'In dieser Zeile steht fast nichts. Bitte prüfen, ob es deine ist.' : st.misfit ? 'Die gelben Wochenenden passen nicht zum gewählten Monat. Bitte Monat und Zeile prüfen.' : 'Das Foto ist zu unscharf zum sicheren Lesen. Am besten nochmal fotografieren: näher heran, ruhig halten, gutes Licht.'} Übernommen wird nur, was du selbst bestätigst${st.misfit ? '' : ' oder was sicher gelesen ist'}.</div>` : open ? `<div class="warn">${open} Tag${open > 1 ? 'e' : ''} bitte prüfen (rot umrandet).</div>` : '<div class="muted">Alle Tage gelesen. Trotzdem kurz mit dem Ausdruck vergleichen.</div>'}
           <div class="strip" data-mount="strip" style="margin:.5rem 0">${stripSvg()}</div><div class="muted">Tippe auf einen Tag, um ihn zu ändern.</div></div>${checkList()}
         ${missing.length ? `<div class="card"><b>Noch keine Schichtart für:</b> ${missing.map(esc).join(', ')}<div class="stack" style="margin-top:.5rem">${missing.map((code) => `<div class="row">${createButton(code)}<button class="small" data-a="scanignore" data-v="${esc(code)}">nicht übernehmen</button></div>`).join('')}</div><div class="muted">Die App merkt sich deine Wahl. Ohne Auswahl wird an diesen Tagen nichts Vorhandenes entfernt.</div></div>` : ''}
-        ${changes.length ? `<details class="card"><summary>${changes.length} Tag${changes.length > 1 ? 'e' : ''} im Kalender ${changes.length > 1 ? 'werden' : 'wird'} geändert</summary>${changes.map((r) => `<div class="detail">${esc(app.dfmt(r.date))}: ${esc(diffText(r))}</div>`).join('')}</details>` : ''}
+        ${changeList()}
         <div class="row"><button class="primary grow" data-a="scanapply">Übernehmen</button></div>${st.sel === null ? '' : '<div class="fixspace"></div>' + dayPanel()}`;
     }
     return ['Dienstplan fotografieren', `${fields}<div data-mount="scanview"></div>${status}${buttons}${result}`];

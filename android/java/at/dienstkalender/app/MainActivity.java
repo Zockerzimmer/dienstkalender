@@ -125,7 +125,9 @@ public class MainActivity extends Activity {
     // Ein geöffneter Link zu einem geteilten Plan: merken, die Oberfläche holt ihn ab
     private void handleLink(Intent i) {
         if (i != null && Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() != null) {
-            pendingLink = i.getDataString();
+            boolean again = (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+            // Aus der Liste der letzten Apps kommt der alte Kurzbefehl noch einmal; er soll nur einmal wirken
+            if (!again || !"go".equals(i.getData().getHost())) pendingLink = i.getDataString();
             setIntent(new Intent());
         }
     }
@@ -281,6 +283,45 @@ public class MainActivity extends Activity {
             android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(MainActivity.this);
             return m.isRequestPinAppWidgetSupported()
                     && m.requestPinAppWidget(new android.content.ComponentName(MainActivity.this, Widget.class), null, null);
+        }
+
+        @JavascriptInterface
+        public boolean pinMonthWidget() {
+            android.appwidget.AppWidgetManager m = android.appwidget.AppWidgetManager.getInstance(MainActivity.this);
+            return m.isRequestPinAppWidgetSupported()
+                    && m.requestPinAppWidget(new android.content.ComponentName(MainActivity.this, MonthWidget.class), null, null);
+        }
+
+        /** Androids Druckdialog; dort geht auch „Als PDF speichern“. */
+        @JavascriptInterface
+        public void print(String name) {
+            printPage(name, android.print.PrintAttributes.MediaSize.ISO_A4.asLandscape());
+        }
+
+        @JavascriptInterface
+        public void printPortrait(String name) {
+            printPage(name, android.print.PrintAttributes.MediaSize.ISO_A4);
+        }
+
+        private void printPage(String name, android.print.PrintAttributes.MediaSize size) {
+            runOnUiThread(() -> getSystemService(android.print.PrintManager.class).print(name, web.createPrintDocumentAdapter(name),
+                    new android.print.PrintAttributes.Builder().setMediaSize(size).build()));
+        }
+
+        /** Sicherung in der App und, wenn gewünscht, unter Downloads/Dienstkalender. Ergebnis: Fehlertext oder leer. */
+        @JavascriptInterface
+        public String backup(String json, boolean downloads) {
+            return Backups.write(MainActivity.this, json, downloads);
+        }
+
+        @JavascriptInterface
+        public String listBackups() {
+            return Backups.list(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public String readBackup(String name) throws Exception {
+            return Backups.read(MainActivity.this, name);
         }
 
         @JavascriptInterface

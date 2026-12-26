@@ -32,7 +32,8 @@ public class AlarmReceiver extends BroadcastReceiver {
                 Alarms.schedule(c, new JSONObject()
                         .put("key", key.startsWith("snooze|") ? key : "snooze|" + key)
                         .put("at", System.currentTimeMillis() + snooze * 60_000L)
-                        .put("kind", "alarm").put("title", title).put("note", note).put("vib", vib).put("snooze", snooze));
+                        .put("kind", "alarm").put("title", title).put("note", note).put("vib", vib).put("snooze", snooze)
+                        .put("code", in.getStringExtra("code")).put("color", in.getStringExtra("color")).put("ink", in.getStringExtra("ink")).put("time", in.getStringExtra("time")));
             } catch (Exception e) {
                 android.util.Log.e("Dienstkalender", "Schlummern", e);
             }

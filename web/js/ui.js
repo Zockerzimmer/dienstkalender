@@ -7,6 +7,8 @@ import { scanSheet, scanActions, scanChanges, setupScan, closeDayPanel } from '.
 import { createViewer, exitFullViewer } from './viewer.js';
 import * as W from './whatsapp.js';
 import { missingStarter } from './starter.js';
+import { ic } from './icons.js';
+import { printHtml, reportHtml } from './print.js';
 import { convert, cleanLine, plain, RAW_QUERIES } from './import.js';
 
 // ---------- Zustand ----------
@@ -38,8 +40,10 @@ const dfmt = (d, opt = { weekday: 'short', day: 'numeric', month: 'numeric' }) =
 const monthName = (m) => C.parse(m + '-01').toLocaleDateString('de-AT', { month: 'long', year: 'numeric' });
 // Schichtname neben dem Zeichen; bei „Urlaub“ steht er schon darin
 const typeName = (t) => (C.isVacation(t) && /^urlaub$/i.test(t.name) ? '' : esc(t.name));
-const shiftBox = (t) => (C.isVacation(t) ? '<div class="shift vac">🌴<br>Urlaub</div>'
-  : `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>`);
+const shiftBox = (t, times) => (C.isVacation(t) ? '<div class="shift vac">🌴<br>Urlaub</div>'
+  : `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}${times ? C.shortTimes(t).map((x) => `<small>${esc(x).replace('–', '–<wbr>')}</small>`).join('') : ''}</div>`);
+// Dienste eines Tages im Monat; die Zeiten nur, wenn genug Platz ist (ein Dienst mit Zeit, höchstens zwei weitere Zeilen)
+const shiftBoxes = (types, lines = 0) => { const times = types.filter((t) => C.shortTimes(t).length).length === 1 && lines <= 2; return types.map((t) => shiftBox(t, times)).join(''); };
 const badge = (t) => C.isVacation(t) ? '<span class="badge vac">🌴 Urlaub</span>' : `<span class="badge" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</span>`;
 // Auswahl der Schichten in zwei Blöcken (Wohngruppe / weitere), jeweils alphabetisch
 const shiftButton = (t, act, on) => `<button data-a="${act}" data-v="${t.id}" title="${esc(t.name)}" class="${C.isVacation(t) ? 'vac ' : ''}${on ? 'on' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`;
@@ -48,17 +52,29 @@ const shiftPalette = (act, selected, first = '') => {
   const block = (list, before = '') => `<div class="palette">${before}${list.map((t) => shiftButton(t, act, t.id === selected)).join('')}</div>`;
   return (other.length ? '<div class="block-h">Wohngruppe</div>' : '') + block(group, first) + (other.length ? `<div class="block-h">Weitere Schichten</div>${block(other)}` : '');
 };
+// Zuerst nur die häufigsten, damit der Kalender sichtbar bleibt; „Alle …“ zeigt den Rest
+let allTypes = false;
+const quickPalette = (act, selected = '', first = '') => {
+  if (data.types.length <= 8) return shiftPalette(act, selected, first);
+  const toggle = `<button class="none" data-a="alltypes">${allTypes ? 'Weniger' : 'Alle …'}</button>`;
+  if (allTypes) return shiftPalette(act, selected, first + toggle);
+  const list = quickDuties(), chosen = C.typeById(data, selected);
+  if (chosen && !list.includes(chosen)) list[list.length - 1] = chosen;
+  return `<div class="palette">${first}${list.map((t) => shiftButton(t, act, t.id === selected)).join('')}${toggle}</div>`;
+};
 const opts = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel) ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
 // ---------- Speichern ----------
 function change(fn) {
+  hideUndo();
   undoStack.push(JSON.stringify(data));
   if (undoStack.length > 20) undoStack.shift();
   fn();
   persist();
 }
+let sections = C.sectionKeys(data); // Stand beim letzten Speichern, um geänderte Teile zu erkennen
 function persist() {
-  data.updated = Date.now();
+  sections = C.stampSections(data, sections);
   try { P.save(data); } catch { toast('Speichern fehlgeschlagen!'); }
   clearTimeout(pendingAlarm);
   pendingAlarm = setTimeout(plan, 300);
@@ -68,24 +84,24 @@ function persist() {
 function undo() {
   const last = undoStack.pop();
   if (!last) return toast('Nichts rückgängig zu machen.');
-  const before = data.days;
-  data = JSON.parse(last);
-  // zurückgenommene Tage gelten als neu geändert, sonst holt der Abgleich mit dem Konto sie wieder
-  for (const d of new Set([...Object.keys(before), ...Object.keys(data.days)])) {
-    if (JSON.stringify(before[d]) !== JSON.stringify(data.days[d])) C.getDay(data, d, true).updated = Date.now();
-  }
+  const before = data;
+  data = { ...JSON.parse(last), stamps: before.stamps, stampsAt: before.stampsAt, updated: before.updated };
+  C.stampReplaced(before, data);
   persist();
   render();
 }
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, withUndo = false) {
   const t = $('#toast');
   t.textContent = msg;
+  if (withUndo) t.insertAdjacentHTML('beforeend', ' <button data-a="undo">Rückgängig</button>');
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 4000);
+  toastTimer = setTimeout(() => (t.hidden = true), withUndo ? 7000 : 4000);
 }
+// Der Knopf gilt nur für die letzte Änderung
+function hideUndo() { if ($('#toast [data-a=undo]')) $('#toast').hidden = true; }
 
 // ---------- Konto und Freigaben ----------
 const saveAccount = () => localStorage.setItem('dk-account', JSON.stringify(account));
@@ -100,37 +116,92 @@ function widgetPlan() {
 function updateWidget() {
   const r = widgetPlan();
   const name = r?.cache?.owner || r?.name || 'Plan';
-  P.setWidget(!r ? C.widgetData(C.ownPlan(data), 'Mein Dienst')
+  const monthStart = C.today().slice(0, 7) + '-01';
+  P.setWidget(!r ? { ...C.widgetData(C.ownPlan(data), 'Mein Dienst'), ...C.widgetMonths(C.ownPlan(data, monthStart, 100)) }
     : r.gone || !r.cache ? { title: name, gone: r.gone, days: [] }
-      : C.widgetData(r.cache, name, r.cache.updated));
+      : { ...C.widgetData(r.cache, name, r.cache.updated), ...C.widgetMonths(r.cache) });
 }
 
 const snooze = () => data.settings.snooze || 10;
+// Klingeln die Wecker auf diesem Handy? Gilt nur für dieses Gerät und wird darum nicht mit dem Konto abgeglichen.
+const rings = () => localStorage.getItem('dk-ring') !== 'off';
+const myAlarms = (...args) => C.upcomingAlarms(data, ...args).filter((a) => a.kind !== 'alarm' || rings());
 
 // Wecker und Widget auf den aktuellen Stand bringen
 function plan() {
   const wa = W.reminder(data);
-  const alarms = C.upcomingAlarms(data), open = C.openReminder(alarms);
+  const alarms = myAlarms(), open = C.openReminder(alarms);
   P.setAlarms([...alarms, ...C.previews(data, alarms), ...(open ? [open] : []), ...(wa ? [wa] : [])].map((a) => (a.kind === 'alarm' ? { ...a, snooze: snooze() } : a)));
   updateWidget();
 }
 
-async function sync() {
-  if (!account) return;
-  const remote = await S.api(account.server, '/data', { token: account.token });
-  if (remote.blob && remote.version !== account.version) {
-    data = C.merge(data, await S.open(remote.blob, account.key));
-    P.save(data);
-    plan();
-    render();
-  }
-  const res = await S.api(account.server, '/data', { method: 'PUT', token: account.token, body: { base: remote.version, blob: await S.seal(data, account.key) } });
-  account.version = res.version;
-  account.recovery = remote.recovery;
-  account.synced = Date.now();
-  saveAccount();
-  for (const share of data.shares) await publishShare(share);
+// Abgleich mit dem Konto; immer nur einer zugleich. Ergebnis true: Dieses Gerät hat die Daten eines bestehenden Kontos übernommen.
+let syncing = null, syncAgain = false;
+function sync() {
+  if (syncing) { syncAgain = true; return syncing; }
+  syncing = runSync().finally(() => {
+    syncing = null;
+    if (syncAgain) { syncAgain = false; sync().catch((e) => console.warn(e)); }
+  });
+  return syncing;
 }
+async function runSync() {
+  const acc = account;
+  let joined = false;
+  for (let tries = 0; acc; tries++) {
+    const remote = await S.api(acc.server, '/data', { token: acc.token });
+    const theirs = remote.blob && remote.version !== acc.version ? await S.open(remote.blob, acc.key) : null;
+    if (account !== acc) return joined;
+    const changed = acc.pushed !== data.updated;
+    if (theirs) {
+      const first = !acc.version && localStorage.getItem('dk-synced') !== acc.email;
+      data = C.merge(data, theirs, { first });
+      if (first) { data.settings.server = acc.server; joined = true; }
+      sections = C.sectionKeys(data);
+      undoStack.length = 0; // ein älterer Stand würde Änderungen vom anderen Gerät zurücknehmen
+      acc.version = remote.version;
+      P.save(data);
+      plan();
+      render();
+    }
+    const stamp = data.updated;
+    if (changed || !remote.blob) {
+      try {
+        acc.version = (await S.api(acc.server, '/data', { method: 'PUT', token: acc.token, body: { base: remote.version, blob: await S.seal(data, acc.key) } })).version;
+      } catch (e) { if (e.status === 409 && tries < 3) continue; throw e; } // inzwischen hat ein anderes Gerät gespeichert
+    }
+    if (account !== acc) return joined;
+    acc.pushed = stamp;
+    acc.recovery = remote.recovery;
+    acc.synced = Date.now();
+    localStorage.setItem('dk-synced', acc.email);
+    saveAccount();
+    for (const share of data.shares) await publishShare(share);
+    return joined;
+  }
+  return joined;
+}
+
+// Nach jeder Anmeldung: Daten holen. Bringt das Konto schon welche mit, fragen, ob hier auch geweckt werden soll.
+async function signedIn(next) {
+  const other = localStorage.getItem('dk-synced');
+  if (other && other !== next.email && (data.types.length || Object.keys(data.days).length)) {
+    if (!confirm(`Auf diesem Gerät sind noch die Daten von ${other}. Sie werden hier durch die Daten von ${next.email} ersetzt. Weiter?`)) return false;
+    data = C.emptyData();
+    sections = C.sectionKeys(data);
+    undoStack.length = 0;
+  }
+  account = next;
+  data.settings.server = next.server;
+  saveAccount();
+  const joined = await sync();
+  redraw();
+  if (joined && P.isAndroid && data.types.some((t) => t.alarms.length)) openSheet(ringSheet);
+  return true;
+}
+const ringSheet = () => ['Dein Plan ist da', `<div class="card">Schichten, Notizen, ToDos, Weckzeiten und Einstellungen sind auf diesem Handy.</div><h2>Sollen die Wecker auch hier klingeln?</h2>
+  <div class="stack"><button class="primary" data-a="ring" data-v="on">Ja, dieses Handy soll mich wecken</button><button data-a="ring" data-v="off">Nein, nur mein anderes Handy</button></div>
+  <div class="muted" style="margin-top:.6rem">Ändern kannst du das unter Mehr → Einstellungen. Weckton und Android-Erlaubnisse stellst du auf jedem Handy einmal ein.</div>`];
 
 async function publishShare(share) {
   const blob = await S.seal(C.buildShare(data, share), share.key);
@@ -159,9 +230,23 @@ async function addCodes(codes, { reset = false } = {}) {
 async function takeLink() {
   const url = P.takeLink();
   if (!url) return;
+  const go = url.match(/^dienstkalender:\/\/go\/(\w+)/)?.[1];
+  if (go) return openShortcut(go);
   await addCodes(codesIn(decodeURIComponent(url.split('#')[1] || '')), { reset: true });
 }
 window.onLink = () => guard(takeLink);
+
+// Kurzbefehl am App-Icon oder Tipp auf das Monats-Widget
+function openShortcut(name) {
+  sheetStack = [];
+  $('#sheet').hidden = true;
+  tab = { kalender: 'kalender', todo: 'todos' }[name] || 'heute';
+  if (name === 'kalender') { month = C.today().slice(0, 7); paint = null; }
+  render();
+  if (name === 'scan') actions.scan();
+  if (name === 'suche') actions.calsearch();
+  if (name === 'todo') openSheet(itemSheet(null, null, C.today(), 'todo'));
+}
 
 async function fetchReceived(r) {
   const code = S.parseCode(r.code);
@@ -176,23 +261,24 @@ async function fetchReceived(r) {
 
 // ---------- Ansichten ----------
 function render() {
-  const tabs = [['heute', '🏠', 'Heute'], ['kalender', '📅', 'Kalender'], ['todos', '☑️', 'ToDos'], ['auswertung', '📊', 'Auswertung'], ['mehr', '⚙️', 'Mehr']];
-  $('#tabs').innerHTML = tabs.map(([k, i, l]) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><span>${i}</span>${l}</button>`).join('');
+  const tabs = [['heute', 'home', 'Heute'], ['kalender', 'calendar', 'Kalender'], ['todos', 'check', 'ToDos'], ['auswertung', 'chart', 'Auswertung'], ['mehr', 'menu', 'Mehr']];
+  $('#tabs').innerHTML = tabs.map(([k, i, l]) => `<button data-a="tab" data-v="${k}" class="${tab === k ? 'on' : ''}"><span>${ic(i)}</span>${l}</button>`).join('');
   document.documentElement.style.setProperty('--fs', data.settings.fontScale || 1);
   $('#top').innerHTML = '';
   ({ heute: renderToday, kalender: renderCalendar, todos: renderTodos, auswertung: renderStats, mehr: renderMore })[tab]();
+  if (pop) drawPop();
 }
 
 function entryLine(date, e) {
   const t = C.typeById(data, e.type);
   if (!t) return '';
-  const times = t.start && t.start !== t.end ? `${t.start}–${t.end}${t.start2 ? ` / ${t.start2}–${t.end2}` : ''}` : '';
+  const times = C.fullTimes(t);
   const tasks = (e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)}${x.count ? ` · ${esc(x.count)}×` : ''}${x.note ? ' · ' + esc(x.note) : ''}</div>`).join('');
   return `<div class="item">${badge(t)}<div class="body" data-a="day" data-v="${date}">${typeName(t)}<div class="detail">${[esc(times), C.entryMinutes(data, e) ? C.fmtHours(C.entryMinutes(data, e)) : ''].filter(Boolean).join(' ' + String.fromCharCode(183) + ' ')}</div>${tasks}</div></div>`;
 }
 
 function itemLine(o, { withDate = false } = {}) {
-  const icon = { todo: '', event: '📌', birthday: '🎂', memorial: '🪦' }[o.item.kind];
+  const icon = { todo: '', event: ic('pin'), birthday: '🎂', memorial: '🪦' }[o.item.kind];
   const ref = `data-id="${o.item.id}" data-k="${o.key}"`;
   return `<div class="item">${o.item.kind === 'todo' ? `<input type="checkbox" data-c="done" ${ref} ${o.done ? 'checked' : ''} aria-label="erledigt">` : `<span>${icon}</span>`}
     <div class="body" data-a="item" ${ref}><span class="${o.done ? 'line done' : ''}" style="font-size:1rem;white-space:normal">${esc(o.title)}</span>
@@ -207,40 +293,42 @@ const checkCount = (item, key) => (item.checks?.length ? `☑ ${item.checks.filt
 // „Noch 2 Dienste, dann frei von … bis …“
 function outlookCard() {
   const f = C.freeOutlook(data);
-  if (!f) return '';
+  if (!f) return !data.types.length || C.nextDuty(data, C.addDays(C.today(), -1)) ? '' : `<div class="card">${ic('calendar')} ${nextDutyText(data)}</div>`;
   const day = (d) => dfmt(d, { weekday: 'long', day: 'numeric', month: 'numeric' });
   const range = f.from === f.to ? `<b>${esc(day(f.from))}</b>` : `<b>${esc(day(f.from))}</b> bis <b>${esc(day(f.to))}</b>`;
   const text = f.from === C.today() ? (f.to === f.from ? 'Heute frei' : `Frei bis <b>${esc(day(f.to))}</b>`)
     : f.duties ? `Noch ${f.duties === 1 ? 'ein Dienst' : f.duties + ' Dienste'}${C.getDay(data, C.today()).entries.some((e) => ['dienst', 'fortbildung', 'team'].includes(C.typeById(data, e.type)?.group)) ? ' (mit heute)' : ''}, dann frei: ${range}` : `Frei: ${range}`;
   const next = C.getDay(data, f.next).entries.map((e) => C.typeById(data, e.type)).find((t) => t && ['dienst', 'fortbildung', 'team'].includes(t.group));
-  return `<div class="card">🌿 ${text}${next ? `<div class="detail">Danach: ${esc(day(f.next))}, ${esc(next.short || next.name)}</div>` : ''}</div>`;
+  return `<div class="card">${ic('leaf', 'green')} ${text}${next && !f.duties ? `<div style="margin-top:.4rem">Nächster Dienst: ${nextDutyText(data)}</div>` : next ? `<div class="detail">Danach: ${esc(day(f.next))}, ${esc(next.short || next.name)}</div>` : ''}</div>`;
 }
 
 // Fehlt etwas, damit Wecker klingeln? Nur, wenn überhaupt welche gestellt sind.
 function alarmWarning() {
   const s = P.alarmStatus();
-  if (!s || C.alarmsMuted(data) || !C.upcomingAlarms(data).some((a) => a.kind === 'alarm')) return '';
+  if (!s || C.alarmsMuted(data) || !myAlarms().some((a) => a.kind === 'alarm')) return '';
   const missing = [s.notifications === false && 'Mitteilungen sind nicht erlaubt', s.exact === false && 'genaue Wecker sind nicht erlaubt', s.fullScreen === false && 'die Anzeige am Sperrbildschirm ist nicht erlaubt'].filter(Boolean);
   const battery = s.battery === false && !localStorage.getItem('dk-battery');
   if (!missing.length && !battery) return '';
-  return `<div class="card alert"><b>⚠️ Deine Wecker klingeln vielleicht nicht</b><div>${esc([...missing, battery && 'der Akku-Sparmodus kann die App stoppen'].filter(Boolean).join(', ').replace(/^./, (x) => x.toUpperCase()))}.</div><div class="row" style="margin-top:.6rem"><button class="primary" data-a="alarmsetup">Jetzt beheben</button>${missing.length ? '' : '<button data-a="hidebattery">Nicht mehr anzeigen</button>'}</div></div>`;
+  return `<div class="card alert"><b>${ic('warn', 'red')} Deine Wecker klingeln vielleicht nicht</b><div>${esc([...missing, battery && 'der Akku-Sparmodus kann die App stoppen'].filter(Boolean).join(', ').replace(/^./, (x) => x.toUpperCase()))}.</div><div class="row" style="margin-top:.6rem"><button class="primary" data-a="alarmsetup">Jetzt beheben</button>${missing.length ? '' : '<button data-a="hidebattery">Nicht mehr anzeigen</button>'}</div></div>`;
 }
 
+let plusOpen = false;
 function renderToday() {
   const now = C.today();
-  $('#top').innerHTML = `<h1>${esc(dfmt(now, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1>`;
+  $('#top').innerHTML = `<div class="row nowrap"><h1 class="grow">${esc(dfmt(now, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1><button class="primary" data-a="plus" aria-expanded="${plusOpen}">+ Neu</button></div>${plusOpen ? `<div class="plusrow">${data.types.length ? `<button data-a="plusduty">${ic('calendar')} Dienst</button>` : ''}<button data-a="new" data-v="${now}" data-kind="event">${ic('pin')} Termin</button><button data-a="new" data-v="${now}" data-kind="todo">${ic('check')} ToDo</button></div>` : ''}`;
   const overdue = C.overdueTodos(data);
-  const alarm = C.upcomingAlarms(data, Date.now(), 14).find((a) => a.kind === 'alarm');
+  const alarm = myAlarms(Date.now(), 14).find((a) => a.kind === 'alarm');
   let html = '';
   html += alarmWarning();
   if (update) html += `<div class="card">Es gibt eine neue Version der App${esc(updateName)}.${updateButton()}</div>`;
   const changed = W.pending(data);
-  if (changed.length) html += `<div class="card">💬 Dein Plan hat sich geändert. Noch nicht gesendet an: <b>${esc(changed.map((x) => x.recipient.name).join(', '))}</b><div class="row" style="margin-top:.6rem"><button class="primary" data-a="whatsapp">Per WhatsApp senden</button></div></div>`;
+  if (changed.length) html += `<div class="card">${ic('chat')} Dein Plan hat sich geändert. Noch nicht gesendet an: <b>${esc(changed.map((x) => x.recipient.name).join(', '))}</b><div class="row" style="margin-top:.6rem"><button class="primary" data-a="whatsapp">Per WhatsApp senden</button></div></div>`;
   html += data.received.map(receivedCard).join('');
   if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Die Einrichtung führt dich Schritt für Schritt.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="setup">Einrichtung starten</button></div></div>`;
-  if (C.alarmsMuted(data)) html += `<div class="card warn">🔕 <b>Wecker sind aus</b>${data.settings.alarmsOff.until ? ` bis einschließlich ${esc(dfmt(data.settings.alarmsOff.until, { weekday: 'long', day: 'numeric', month: 'long' }))}` : ''}<div class="row" style="margin-top:.6rem"><button data-a="alarmson">Wecker wieder einschalten</button></div></div>`;
-  if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="skipalarm" data-v="${esc(alarm.key)}">Diesmal auslassen</button></div></div>`;
-  for (const { key, at: ms } of C.skippedAlarms(data)) html += `<div class="card row nowrap"><span class="grow">🔕 Ausgelassen: <b>${esc(new Date(ms).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b></span><button class="small" data-a="unskip" data-v="${esc(key)}">Doch wecken</button></div>`;
+  if (C.alarmsMuted(data)) html += `<div class="card warn">${ic('alarmoff')} <b>Wecker sind aus</b>${data.settings.alarmsOff.until ? ` bis einschließlich ${esc(dfmt(data.settings.alarmsOff.until, { weekday: 'long', day: 'numeric', month: 'long' }))}` : ''}<div class="row" style="margin-top:.6rem"><button data-a="alarmson">Wecker wieder einschalten</button></div></div>`;
+  if (alarm) html += `<div class="card">${ic('alarm', 'gold')} Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div><div class="row" style="margin-top:.5rem"><button class="small" data-a="skipalarm" data-v="${esc(alarm.key)}">Diesmal auslassen</button></div></div>`;
+  if (!rings() && P.isAndroid) html += `<div class="card warn">${ic('alarmoff')} <b>Auf diesem Handy klingeln keine Wecker</b><div class="row" style="margin-top:.6rem"><button data-a="ring" data-v="on">Hier auch wecken</button></div></div>`;
+  for (const { key, at: ms } of rings() ? C.skippedAlarms(data) : []) html += `<div class="card row nowrap"><span class="grow">${ic('alarmoff')} Ausgelassen: <b>${esc(new Date(ms).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b></span><button class="small" data-a="unskip" data-v="${esc(key)}">Doch wecken</button></div>`;
   html += outlookCard();
   // Wer nur fremde Pläne ansieht, braucht den leeren eigenen Tag nicht
   for (const [d, label] of data.types.length || !data.received.length ? [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']] : []) {
@@ -253,20 +341,34 @@ function renderToday() {
   $('#view').innerHTML = html;
 }
 
-const shiftText = (t) => `${badge(t)} ${typeName(t)}${t.start && t.start !== t.end ? ` <span class="detail">${esc(t.start)}–${esc(t.end)}</span>` : ''}`;
+const shiftText = (t) => `${badge(t)} ${t.name === t.short ? '' : typeName(t)}${C.shortTimes(t).length ? ` <span class="detail">${esc(C.fullTimes(t))}</span>` : ''}`;
+
+const planItem = (x) => `${x.kind === 'birthday' ? '🎂' : ic('pin')} ${esc(x.time)} ${esc(x.title)}`;
+// „Montag, 28. Dezember, in 2 Tagen“ und der Dienst; gezählt wird immer ab heute
+function nextDutyText(plan, after = C.today()) {
+  const next = C.nextDuty(plan, after);
+  if (!next) return '<span class="muted">Kein weiterer Dienst eingetragen</span>';
+  const days = Math.round((C.parse(next.date) - C.parse(C.today())) / 864e5);
+  return `${esc(dfmt(next.date, { weekday: 'long', day: 'numeric', month: 'long' }))}${days > 0 ? ` <span class="muted" style="white-space:nowrap">${days === 1 ? 'morgen' : `in ${days} Tagen`}</span>` : ''}<br>${shiftText(next.type)}`;
+}
+// Geteilte Pläne ohne freigegebene Dienste sollen nicht „kein Dienst“ behaupten
+const showsDuties = (plan) => plan.types.some((t) => ['dienst', 'fortbildung', 'team'].includes(t.group));
+const dutyOn = (plan, d) => C.nextDuty(plan, C.addDays(d, -1))?.date === d;
+// Heute und morgen aus einem Plan, sind beide ohne Dienst, auch der nächste
+function planSoon(plan) {
+  const now = C.today(), night = C.runningNight(plan, new Date());
+  const line = (date, label) => {
+    const { shifts, items } = C.planDay(plan, date);
+    return `<div class="dayrow"><b>${label}</b><div class="grow">${[...shifts.map(shiftText), ...items.map(planItem)].join('<br>') || '<span class="muted">nichts eingetragen</span>'}</div></div>`;
+  };
+  return `${night ? `<div class="warn">Noch im Dienst bis ${esc(night.end)}</div>` : ''}${line(now, 'Heute')}${line(C.addDays(now, 1), 'Morgen')}${!showsDuties(plan) || dutyOn(plan, now) || dutyOn(plan, C.addDays(now, 1)) ? '' : `<div class="dayrow"><b>Danach</b><div class="grow">Nächster Dienst: ${nextDutyText(plan)}</div></div>`}`;
+}
 
 function receivedCard(r, i) {
   const plan = r.cache;
   if (!plan) return '';
-  const now = C.today();
-  const night = C.runningNight(plan, new Date());
-  const line = (date, label) => {
-    const { shifts, items } = C.planDay(plan, date);
-    const parts = [...shifts.map(shiftText), ...items.map((x) => `${x.kind === 'birthday' ? '🎂' : '📌'} ${esc(x.time)} ${esc(x.title)}`)];
-    return `<div class="item"><b style="width:4.5rem">${label}</b><div class="body">${parts.join('<br>') || '<span class="muted">nichts eingetragen</span>'}</div></div>`;
-  };
   return `<div class="card" data-a="openreceived" data-v="${i}" role="button" tabindex="0"><b>${esc(plan.owner || 'Plan')}</b>
-    ${night ? `<div class="warn">Noch im Dienst bis ${esc(night.end)}</div>` : ''}${line(now, 'Heute')}${line(C.addDays(now, 1), 'Morgen')}
+    ${planSoon(plan)}
     <div class="muted">${r.gone ? 'Diese Freigabe wurde gesperrt. ' : ''}Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }))}</div></div>`;
 }
 
@@ -293,11 +395,11 @@ let calOptions = false;
 let applied = null; // oberster Rückgängig-Stand direkt nach dem Übernehmen eines Fotos
 function renderCalendar() {
   const full = data.settings.view === 'voll';
-  $('#top').innerHTML = `<div class="row nowrap"><button data-a="month" data-v="-1" aria-label="voriger Monat">‹</button><h1 data-a="thismonth">${esc(monthName(month))}</h1><button data-a="month" data-v="1" aria-label="nächster Monat">›</button></div>
-    <div class="chips"><button class="small ${paint !== null ? 'on' : ''}" data-a="paint">🖌️ Malen</button><button class="small" data-a="undo">↶ Zurück</button><button class="small" data-a="calsearch">🔍 Suchen</button><button class="small ${calOptions ? 'on' : ''}" data-a="calopts" aria-expanded="${calOptions}">👁 Anzeige${Object.values(filter).every(Boolean) ? '' : ' (gefiltert)'}</button></div>
+  $('#top').innerHTML = `<div class="row nowrap"><button data-a="month" data-v="-1" aria-label="voriger Monat">‹</button><h1 data-a="thismonth">${esc(monthName(month))}</h1><button class="primary" data-a="share" aria-label="Teilen oder drucken">${ic('share')}</button><button data-a="month" data-v="1" aria-label="nächster Monat">›</button></div>
+    <div class="chips"><button class="small ${paint !== null ? 'on' : ''}" data-a="paint">${ic('brush')} Malen</button><button class="small" data-a="scan">${ic('camera')} Foto</button><button class="small" data-a="calsearch">${ic('search')} Suchen</button><button class="small ${calOptions ? 'on' : ''}" data-a="calopts" aria-expanded="${calOptions}">${ic('eye')} Anzeige${Object.values(filter).every(Boolean) ? '' : ' (gefiltert)'}</button>${undoStack.length || paint !== null ? `<button class="small" data-a="undo" ${undoStack.length ? '' : 'disabled'}>${ic('undo')} Rückgängig</button>` : ''}</div>
     ${calOptions ? `<div class="chips">${[['dienst', 'Dienste'], ['event', 'Termine'], ['todo', 'ToDos'], ['birthday', 'Geburtstage']].map(([k, l]) => `<button class="small ${filter[k] ? 'on' : ''}" data-a="filter" data-v="${k}">${l}</button>`).join('')}<button class="small ${full ? 'on' : ''}" data-a="view">Mit Text</button></div>` : ''}
     ${applied && undoStack[undoStack.length - 1] === applied ? '<div class="card row nowrap"><span class="grow">✓ Dienstplan übernommen</span><button data-a="undoscan">Rückgängig</button><button data-a="hideapplied" aria-label="Schließen">✕</button></div>' : ''}
-    ${paint !== null ? `${shiftPalette('pick', paint)}<div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
+    ${paint !== null ? `${quickPalette('pick', paint)}<div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
   const dates = gridDates(month);
   const items = {};
   for (const o of C.itemsBetween(data, dates[0], dates[dates.length - 1])) {
@@ -307,7 +409,7 @@ function renderCalendar() {
   const max = full ? 4 : 0;
   $('#view').innerHTML = `<div class="month ${full ? 'full' : ''}">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => {
     const day = C.getDay(data, d), list = items[d] || [];
-    const shifts = filter.dienst ? day.entries.map((e) => { const t = C.typeById(data, e.type); return t ? shiftBox(t) : ''; }).join('') : '';
+    const shifts = filter.dienst ? shiftBoxes(day.entries.map((e) => C.typeById(data, e.type)).filter(Boolean), full ? list.length : 0) : '';
     // steht der Feiertag schon als eigener Eintrag da (z. B. aus Shifter), nicht doppelt zeigen
     const hol = C.holiday(d), holText = hol && full && !list.some((o) => o.title.includes(hol)) ? `<div class="line hol">${esc(hol)}</div>` : '';
     const extra = holText + (full
@@ -357,15 +459,20 @@ function drawTodoList() {
 const noteCard = (i) => `<div class="card"><div data-a="item" data-id="${esc(i.id)}" data-k="" role="button" tabindex="0"><b>${esc(i.title)}</b>${plain(i.detail) ? `<div class="detail">${esc(plain_lines(i.detail))}</div>` : ''}</div>${(i.checks || []).map((x) => checkRow(i, '', x)).join('')}</div>`;
 
 // ----- Suche im ganzen Kalender -----
-let calQuery = '';
-const searchSheet = () => ['Suchen', `<input type="search" id="calsearch" placeholder="z. B. H2, Nachtdienst, Zahnarzt" value="${esc(calQuery)}" autocomplete="off"><div id="calhits">${searchHits()}</div>`];
+let calQuery = '', calPick = '';
+const PICKS = { urlaub: ['🌴 Urlaub', { vacation: true }], birthday: ['🎂 Geburtstage', { kind: 'birthday' }], event: ['Termine', { kind: 'event' }] };
+const pickRow = () => `<div class="chips" id="calpicks">${data.types.length ? quickDuties().filter((t) => !C.isVacation(t)).map((t) => `<button data-a="calpick" data-v="${t.id}" class="${calPick === t.id ? 'on' : ''}">${badge(t)}</button>`).join('') : ''}${Object.entries(PICKS).map(([k, [label]]) => `<button data-a="calpick" data-v="${k}" class="${calPick === k ? 'on' : ''}">${label}</button>`).join('')}</div>`;
+const searchSheet = () => ['Suchen', `${pickRow()}<input type="search" id="calsearch" placeholder="z. B. H2, Nachtdienst, Zahnarzt" value="${esc(calQuery)}" autocomplete="off"><div id="calhits">${searchHits()}</div>`];
 function searchHits() {
-  if (!calQuery.trim()) return '<div class="card muted">Findet Dienste, Termine, ToDos, Geburtstage, Feiertage und Notizen.</div>';
-  const r = C.searchAll(data, calQuery);
-  const line = (h) => (h.occ ? itemLine(h.occ, { withDate: true })
-    : `<div class="item" data-a="day" data-v="${h.date}" role="button" tabindex="0">${h.type ? badge(h.type) : '<span>📅</span>'}<div class="body">${esc(dfmt(h.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}${h.text ? `<div class="detail">${esc(h.text)}</div>` : ''}</div></div>`);
+  if (!calPick && !calQuery.trim()) return '<div class="card muted">Oben antippen oder ein Wort eingeben. Findet Dienste, Termine, ToDos, Geburtstage, Feiertage und Notizen.</div>';
+  const r = C.searchAll(data, calQuery, C.today(), calPick ? PICKS[calPick]?.[1] || { type: calPick } : null);
+  const icon = (k) => ({ todo: ic('check'), event: ic('pin'), birthday: '🎂', memorial: '🪦' }[k]);
+  const what = (h) => (h.occ ? `${icon(h.occ.item.kind)} <span class="${h.occ.done ? 'line done' : ''}" style="font-size:1rem;white-space:normal">${esc([h.occ.item.time, h.occ.title].filter(Boolean).join(' '))}</span>` : `${(h.types || []).map(badge).join(' ')} ${esc(h.text || '')}`);
+  const line = (h) => `<div class="item" data-a="hit" data-v="${h.date}" role="button" tabindex="0"><div class="body">${esc(dfmt(h.date, { weekday: 'short', day: 'numeric', month: 'long', ...(h.date.slice(0, 4) === C.today().slice(0, 4) ? {} : { year: 'numeric' }) }))}</div><div class="hitwhat">${what(h)}</div></div>`;
   const block = (title, list) => (list.length ? `<h2>${title} (${list.length})</h2><div class="card">${list.slice(0, 60).map(line).join('')}${list.length > 60 ? '<div class="muted">Es werden die ersten 60 gezeigt.</div>' : ''}</div>` : '');
-  return block('Ab heute', r.coming) + block('Früher', r.past) + (r.notes.length ? `<h2>Notizen (${r.notes.length})</h2>${r.notes.map(noteCard).join('')}` : '') || '<div class="card muted">Nichts gefunden.</div>';
+  const next = r.coming[0], days = next && Math.round((C.parse(next.date) - C.parse(C.today())) / 864e5);
+  const top = next ? `<div class="card nexthit" data-a="hit" data-v="${next.date}" role="button" tabindex="0"><div class="muted">Als Nächstes</div><b>${esc(dfmt(next.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b><div>${days ? days === 1 ? 'morgen' : `in ${days} Tagen` : 'heute'}</div><div style="margin-top:.3rem">${what(next)}</div></div>` : '';
+  return top + block('Danach', r.coming.slice(1)) + block('Früher', r.past) + (r.notes.length ? `<h2>Notizen (${r.notes.length})</h2>${r.notes.map(noteCard).join('')}` : '') || '<div class="card muted">Nichts gefunden.</div>';
 }
 
 // ----- Urlaub -----
@@ -377,6 +484,22 @@ function vacationCard() {
   return `<div class="card"><b>🌴 Urlaub ${y}</b><div>${used} verbraucht, ${planned} geplant${total === undefined ? '' : `, <b class="${left < 0 ? 'warn' : ''}">${num(left)} übrig</b>`}</div>
     <details ${total === undefined ? 'open' : ''}><summary class="muted">Anspruch einstellen</summary><label class="field">Urlaubstage für ${y} (mit Rest vom Vorjahr)<input type="number" min="0" step="0.5" inputmode="decimal" data-c="vacdays" data-v="${y}" value="${esc(total ?? '')}" placeholder="z. B. 25"></label>
     <label class="field">Als Urlaubstag zählt<select data-c="vaccount">${opts(C.VACATION_COUNT, v.count || 'mofr')}</select></label></details></div>`;
+}
+
+// ----- Stundenkonto -----
+const hoursText = (min) => (min > 0 ? '+' : '') + C.fmtHours(min);
+function hoursCard() {
+  if (period.mode !== 'monat') return '';
+  const h = data.settings.hours || {}, a = C.hoursAccount(data, month), dec = (min) => (min === undefined || min === null ? '' : Math.round((min / 60) * 100) / 100);
+  const cls = (min) => (min < 0 ? 'warn' : '');
+  return `<div class="card"><b>Stundenkonto</b>${a ? `<div>${a.planned ? `Soll ${C.fmtHours(a.target)}, eingetragen ${C.fmtHours(a.actual)}: <b class="${cls(a.diff)}">${hoursText(a.diff)}</b>` : '<span class="muted">Für diesen Monat ist noch nichts eingetragen.</span>'}</div><div>Stand Ende ${esc(monthName(month))}: <b class="${cls(a.total)}">${hoursText(a.total)}</b></div>`
+    : `<div class="muted">${h.from && h.target ? `Das Konto beginnt erst im ${esc(monthName(h.from))}.` : 'Zeigt Plus und Minus zu deinen Sollstunden, Monat für Monat weitergerechnet.'}</div>`}
+    <details><summary class="muted">${h.target ? 'Einstellen' : 'Einrichten'}</summary>
+      <label class="field">Sollstunden pro Monat<input type="number" min="0" step="0.01" inputmode="decimal" data-c="hours" data-f="target" value="${esc(dec(h.target))}" placeholder="z. B. 104"></label>
+      ${h.target ? `<label class="field">Nur im ${esc(monthName(month))} anders (leer = wie oben)<input type="number" min="0" step="0.01" inputmode="decimal" data-c="hours" data-f="month" value="${esc(dec(h.months?.[month]))}"></label>
+      <label class="field">Beginnt mit<input type="month" data-c="hours" data-f="from" value="${esc(h.from || month)}"></label>
+      <label class="field">Übertrag von davor (Minus mit −)<input type="number" step="0.01" data-c="hours" data-f="carry" value="${esc(dec(h.carry || 0))}"></label>` : ''}
+      <div class="muted">Urlaub, Krankenstand und Zeitausgleich zählen so viele Stunden, wie bei der Schichtart eingestellt sind.</div></details></div>`;
 }
 
 function periodRange() {
@@ -420,35 +543,37 @@ function renderStats() {
   const soll = data.settings.soll?.[key.slice(0, 7)];
   $('#view').innerHTML = `${period.mode === 'zeitraum' ? `<div class="row nowrap"><input type="date" data-c="from" value="${from}"><input type="date" data-c="to" value="${to}"></div>` : ''}
     <div class="card"><table><tr><th>Art</th><th>Anzahl</th><th>Stunden</th></tr>${s.rows.map((r) => `<tr><td>${badge(r.type)} ${typeName(r.type)}</td><td>${r.count}</td><td>${C.fmtHours(r.minutes)}</td></tr>`).join('')}<tr><th>Gesamt</th><th>${s.count}</th><th>${C.fmtHours(s.total)}</th></tr></table></div>
+    ${hoursCard()}
     ${vacationCard()}
     ${statsDays(from, to)}
     <div class="card">Nachtdienste: <b>${s.nights}</b><br>Wochenendtage mit Dienst: <b>${s.weekends}</b><br>Feiertage mit Dienst: <b>${s.holidayDuty}</b></div>
     ${period.mode === 'monat' ? `<div class="card"><label class="field">Stunden laut ausgedrucktem Plan (Spalte „Ist“)<input type="number" step="0.01" inputmode="decimal" data-c="soll" value="${esc(soll ?? '')}"></label>${soll ? `<div>Abweichung: <b class="${Math.abs(s.total / 60 - soll) > 0.01 ? 'warn' : ''}">${(s.total / 60 - soll).toFixed(2).replace('.', ',')} h</b></div>` : ''}</div>` : ''}
+    ${period.mode === 'monat' ? `<button data-a="report">${ic('print')} Monatsabrechnung drucken oder als PDF</button>` : ''}
     <button data-a="csv">Als Tabelle (CSV) speichern</button>`;
 }
 
 function renderMore() {
   $('#top').innerHTML = '<h1>Mehr</h1>';
-  const row = (act, icon, title, sub) => `<div class="mrow" data-a="${act}" role="button" tabindex="0"><span class="ic">${icon}</span><span class="grow"><b>${title}</b>${sub ? `<div class="muted">${sub}</div>` : ''}</span><span class="go">›</span></div>`;
+  const row = (act, icon, title, sub) => `<div class="mrow" data-a="${act}" role="button" tabindex="0"><span class="ic">${ic(icon)}</span><span class="grow"><b>${title}</b>${sub ? `<div class="muted">${sub}</div>` : ''}</span><span class="go">›</span></div>`;
   const group = (name, rows) => `<div class="menu-h">${name}</div>${rows.filter(Boolean).join('')}`;
   const android = P.isAndroid;
   $('#view').innerHTML = group('Mein Dienstplan', [
-    row('types', '🎨', 'Schichtarten & Wecker', `${data.types.length} Arten`),
-    row('labels', '🌙', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', '))),
-    row('scan', '📷', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen'),
-    android && row('alarmsetup', '⏰', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi'),
-    android && row('widget', '🧩', 'Widget', 'Plan auf dem Startbildschirm'),
+    row('types', 'palette', 'Schichtarten & Wecker', `${data.types.length} Arten`),
+    row('labels', 'moon', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', '))),
+    row('scan', 'camera', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen'),
+    android && row('alarmsetup', 'alarm', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi'),
+    android && row('widget', 'widget', 'Widgets', 'Plan auf dem Startbildschirm'),
   ]) + group('Teilen', [
-    row('sharing', '👥', 'Konto & Teilen', account ? `${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, online sichern, Codes vergeben'),
-    P.isAndroid && row('whatsapp', '💬', 'Plan per WhatsApp', 'Als Bild an Personen oder Gruppen senden'),
-    row('received', '📥', 'Pläne von anderen', `${data.received.length} erhalten`),
+    row('sharing', 'users', 'Konto & Teilen', account ? `${esc(account.email)} · ${data.shares.length} Codes` : 'Anmelden, online sichern, Codes vergeben'),
+    P.isAndroid && row('whatsapp', 'chat', 'Plan per WhatsApp', 'Als Bild an Personen oder Gruppen senden'),
+    row('received', 'inbox', 'Pläne von anderen', `${data.received.length} erhalten`),
   ]) + group('Einstellungen', [
-    row('settings', '⚙️', 'Einstellungen', `Wecker ${C.alarmsMuted(data) ? '<b class="warn">aus</b>' : 'an'}, Schriftgröße, Name im Dienstplan, App-Version`),
+    row('backup', 'save', 'Sicherung', P.canBackup ? `Jede Woche von selbst${lastBackup() ? ', zuletzt am ' + esc(dfmt(C.iso(new Date(lastBackup())), { day: 'numeric', month: 'long' })) : ''}` : 'Speichern oder wiederherstellen'),
+    row('settings', 'settings', 'Einstellungen', `Wecker ${C.alarmsMuted(data) ? '<b class="warn">aus</b>' : 'an'}, Schriftgröße, Name im Dienstplan, App-Version`),
   ]) + `<details class="rare"><summary>Selten gebraucht</summary>${[
-    row('backup', '💾', 'Sicherung als Datei', 'Speichern oder wiederherstellen'),
-    row('import', '📦', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen'),
-    row('invite', '📲', 'App weitergeben', 'Download-Link senden'),
-    row('setup', '🧭', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
+    row('import', 'box', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen'),
+    row('invite', 'phone', 'App weitergeben', 'Download-Link senden'),
+    row('setup', 'compass', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
   ].join('')}</details>`;
 }
 
@@ -462,7 +587,7 @@ function waPicture() {
 const waSheet = () => {
   const wa = W.load();
   const open = new Map(W.pending(data).map((x) => [x.recipient.id, x.months]));
-  const months = [C.today().slice(0, 7), shiftMonth(C.today().slice(0, 7), 1)];
+  const months = [...new Set([C.today().slice(0, 7), shiftMonth(C.today().slice(0, 7), 1), waMonth])].sort();
   return ['Plan per WhatsApp', `<div class="card">Dein Plan als Bild. Die App öffnet WhatsApp mit dem Bild, du tippst nur noch auf Senden. Automatisch senden erlaubt WhatsApp nicht. Dafür erinnert dich die App, wenn sich dein Plan ändert.</div>
     <div class="chips">${months.map((m) => `<button class="small ${m === waMonth ? 'on' : ''}" data-a="wamonth" data-v="${m}">${esc(monthName(m))}</button>`).join('')}</div>
     <img src="${waPicture()}" alt="Vorschau des Plans" style="width:100%;border-radius:.6rem;margin:.6rem 0;background:#fff">
@@ -479,9 +604,10 @@ const waSheet = () => {
 };
 
 const alarmChoice = () => (!C.alarmsMuted(data) ? 'on' : data.settings.alarmsOff.until ? 'until' : 'off');
-const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="field">Wecker<select data-c="alarmsoff">${opts({ on: '⏰ an', off: '🔕 aus', until: '🔕 aus bis zu einem Datum' }, alarmChoice())}</select></label>
+const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="field">Wecker<select data-c="alarmsoff">${opts({ on: 'an', off: 'aus', until: 'aus bis zu einem Datum' }, alarmChoice())}</select></label>
     ${alarmChoice() === 'until' ? `<label class="field">Aus bis einschließlich<input type="date" data-c="alarmsuntil" min="${C.today()}" value="${esc(data.settings.alarmsOff.until)}"></label><div class="muted">Am Tag danach klingeln die Wecker von selbst wieder.</div>` : ''}
     <div class="muted">Leise Erinnerungen kommen weiterhin.</div>
+    ${P.isAndroid && (account || !rings()) ? `<label class="check"><input type="checkbox" data-c="ringhere" ${rings() ? 'checked' : ''}>Wecker klingeln auf diesem Handy</label><div class="muted">Gilt nur hier, nicht auf deinen anderen Handys.</div>` : ''}
     ${P.isAndroid ? `<div class="row nowrap" style="margin-top:.6rem"><span class="grow">Weckton<div class="muted">${esc(P.toneName())}</div></span><button data-a="picktone">Ändern</button></div>` : ''}
     <label class="field">Schlummern<select data-c="snooze">${opts({ 5: '5 Minuten', 10: '10 Minuten', 15: '15 Minuten', 20: '20 Minuten', 30: '30 Minuten' }, snooze())}</select></label>
     <div class="muted">Nur Vibration ohne Ton stellst du beim einzelnen Wecker ein: Mehr → Schichtarten &amp; Wecker.</div></div>
@@ -495,8 +621,8 @@ const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="f
 // updateChecked: null = noch nicht geprüft, false = keine Verbindung, true = geprüft
 const versionCard = () => (!P.appVersion() ? '' : `<div class="card">App-Version <b>${esc(P.versionName())}</b><div class="muted">${update ? `Es gibt eine neue Version${esc(updateName)}.` : updateChecked ? '✓ Das ist die neueste Version.' : updateChecked === false ? 'Ob es eine neuere gibt, ließ sich gerade nicht prüfen.' : 'Suche nach einer neueren Version …'}</div>${update ? updateButton() : ''}</div>`);
 
-const widgetSheet = () => ['Widget', `<div class="card">Zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Beim eigenen Plan auch private Termine.${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : ''}</div>
-  <button class="primary" data-a="pinwidget">Widget hinzufügen</button>`];
+const widgetSheet = () => ['Widgets', `<div class="card"><b>Nächste Tage</b><div>Dienste, Termine und Geburtstage als Liste (nie ToDos). Beim eigenen Plan auch private Termine.</div><button class="primary" data-a="pinwidget" style="margin-top:.6rem">Hinzufügen</button></div>
+  <div class="card"><b>Ganzer Monat</b><div>Der laufende Monat in den Farben deiner Dienste.</div><button class="primary" data-a="pinwidget" data-v="monat" style="margin-top:.6rem">Hinzufügen</button></div>${data.received.length ? `<div class="card"><label class="field">Beide zeigen<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label></div>` : ''}`];
 
 // ---------- Einrichtungs-Assistent ----------
 let setupStep = 0;
@@ -504,14 +630,14 @@ function setupSheet() {
   const android = P.isAndroid;
   const has = data.types.length;
   const steps = [
-    ['Willkommen', `<div class="card">In ein paar Schritten ist alles bereit. Jeden Schritt kannst du überspringen. Später geht es wieder unter <b>Mehr → Selten gebraucht → Einrichtung wiederholen</b>.</div>`],
-    ['Dein Name', `<div class="card">So steht dein Name auf dem Dienstplan. Damit findet die App später deine Zeile auf dem Foto.</div><label class="field">Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label>`],
+    ['Willkommen', `${account ? `<div class="card">${ic('ok', 'green')} Angemeldet als ${esc(account.email)}</div>` : `<div class="card"><b>Hast du schon ein Konto?</b><div class="muted">Dann kommen deine Schichten, Notizen, Wecker und Einstellungen von selbst auf dieses Handy.</div><button class="primary" data-a="sharing" style="margin-top:.6rem">Anmelden</button></div>`}<div class="card">In ein paar Schritten ist alles bereit. Jeden Schritt kannst du überspringen. Später geht es wieder unter <b>Mehr → Selten gebraucht → Einrichtung wiederholen</b>.</div>`],
+    ...(account && has ? [] : [['Dein Name', `<div class="card">So steht dein Name auf dem Dienstplan. Damit findet die App später deine Zeile auf dem Foto.</div><label class="field">Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label>`],
     ['Deine Dienste', `${has ? `<div class="card">✓ ${has} Schichtarten sind schon da.</div>` : '<div class="card">Woher kommen deine Dienste?</div>'}
-      <div class="stack">${android ? '<button data-a="import">📦 Aus Shifter übernehmen</button>' : ''}${missingStarter(data).length ? `<button data-a="starter">✨ ${has ? 'Fehlende Standard-Dienste ergänzen' : 'Mit Standard-Diensten beginnen'}</button>` : ''}<button data-a="received">📥 Ich habe einen Code bekommen</button></div>`],
-    ...(android ? [['Wecker', '<div class="card">Damit Wecker zuverlässig klingeln, braucht die App ein paar Erlaubnisse. Besonders wichtig auf POCO/Xiaomi.</div><button class="primary" data-a="alarmsetup">⏰ Wecker einrichten</button>']] : []),
-    ['Konto (freiwillig)', `<div class="card">${account ? `✓ Angemeldet als ${esc(account.email)}` : 'Mit einem Konto sind deine Daten online gesichert, und du kannst deinen Plan mit anderen teilen. Du brauchst es nicht, um die App zu benutzen.'}</div><button ${account ? '' : 'class="primary"'} data-a="sharing">👥 ${account ? 'Konto ansehen' : 'Anmelden'}</button>`],
-    ...(android ? [['Widget', '<div class="card">Die nächsten Tage direkt auf dem Startbildschirm.</div><button class="primary" data-a="pinwidget">🧩 Widget hinzufügen</button>']] : []),
-    ['Fertig', '<div class="card">Das war\'s. Viel Freude mit dem Dienstkalender! 🎉</div>'],
+      <div class="stack">${android ? '<button data-a="import">' + ic('box') + ' Aus Shifter übernehmen</button>' : ''}${missingStarter(data).length ? `<button data-a="starter">${ic('sparkle')} ${has ? 'Fehlende Standard-Dienste ergänzen' : 'Mit Standard-Diensten beginnen'}</button>` : ''}<button data-a="received">${ic('inbox')} Ich habe einen Code bekommen</button></div>`]]),
+    ...(android ? [['Wecker', '<div class="card">Damit Wecker zuverlässig klingeln, braucht die App ein paar Erlaubnisse. Besonders wichtig auf POCO/Xiaomi.</div><button class="primary" data-a="alarmsetup">' + ic('alarm') + ' Wecker einrichten</button>']] : []),
+    ['Konto (freiwillig)', `<div class="card">${account ? `✓ Angemeldet als ${esc(account.email)}` : 'Mit einem Konto sind deine Daten online gesichert, und du kannst deinen Plan mit anderen teilen. Du brauchst es nicht, um die App zu benutzen.'}</div><button ${account ? '' : 'class="primary"'} data-a="sharing">${ic('users')} ${account ? 'Konto ansehen' : 'Anmelden'}</button>`],
+    ...(android ? [['Widgets', '<div class="card">Dein Plan direkt auf dem Startbildschirm: die nächsten Tage als Liste oder der ganze Monat.</div><button class="primary" data-a="widget">' + ic('widget') + ' Widget aussuchen</button>']] : []),
+    ['Fertig', '<div class="card"><b>Das war\'s!</b><div>Deine Daten sichert die App jede Woche von selbst, auch im Ordner Downloads. Mehr dazu unter <b>Mehr → Sicherung</b>.</div></div>'],
   ];
   setupStep = Math.min(setupStep, steps.length - 1);
   const last = setupStep === steps.length - 1;
@@ -523,8 +649,76 @@ function setupSheet() {
 // ---------- Blatt (Unterseiten) ----------
 let sheetStack = [];
 const mounts = {}; // Elemente, die über Neuzeichnen hinweg bestehen bleiben (z. B. der Foto-Betrachter)
+// ----- Popup zu einem Tag im Kalender -----
+let pop = null; // { date, plan }: plan ist ein geteilter Plan, beim eigenen Kalender null
+function openPop(date, plan = null) { allTypes = false; pop = { date, plan, was: plan ? takeChange(plan, date) : null }; drawPop(); $('#pop [data-a=popclose]').focus({ preventScroll: true }); }
+function closePop() { if (!pop) return false; pop = null; $('#pop')?.remove(); return true; }
+function drawPop() {
+  const { date, plan } = pop, hol = C.holiday(date);
+  let el = $('#pop');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'pop';
+    el.dataset.a = 'popclose';
+    document.body.append(el);
+  }
+  const was = pop.was && `<div class="popwas"><b>Geändert.</b> Vorher: ${[...pop.was.shifts.map(shiftText), ...pop.was.items.map(planItem)].join('<br>') || 'nichts eingetragen'}</div>`;
+  const body = plan ? planInfo(plan, date) : ownInfo(date);
+  const when = { [C.today()]: 'Heute', [C.addDays(C.today(), 1)]: 'Morgen', [C.addDays(C.today(), -1)]: 'Gestern' }[date];
+  el.innerHTML = `<div class="popbox" data-a="popstay" role="dialog" aria-modal="true" aria-labelledby="poptitle">
+    <div class="row nowrap"><button data-a="popstep" data-v="-1" aria-label="Vortag">‹</button><div class="grow" id="poptitle" style="text-align:center">${when ? `<div class="muted">${when}</div>` : ''}<b>${esc(dfmt(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>${hol ? `<div style="color:var(--danger)">${esc(hol)}</div>` : ''}</div><button data-a="popstep" data-v="1" aria-label="Folgetag">›</button></div>
+    <div class="popbody">${was || ''}${body || '<div class="muted" style="padding:.6rem 0">Nichts eingetragen.</div>'}${date >= C.today() && showsDuties(plan || data) && !dutyOn(plan || data, date) ? `<div class="popnext">Nächster Dienst: ${nextDutyText(plan || data, date)}</div>` : ''}</div>
+    ${plan || !data.types.length ? '' : popDuties(date)}
+    ${plan ? '' : `<div class="row nowrap"><button class="grow" data-a="new" data-v="${date}">+ Termin / ToDo</button><button class="primary grow" data-a="day" data-v="${date}">Bearbeiten</button></div>`}
+    <button data-a="popclose" style="width:100%;margin-top:.5rem">Schließen</button></div>`;
+}
+// Ein Dienst ausführlich: jede Zeit in eigener Zeile, bei Nachtdiensten mit „am nächsten Tag“
+function quickDuties() {
+  const count = new Map(), since = C.addDays(C.today(), -120);
+  for (const [d, day] of Object.entries(data.days)) if (d >= since) for (const e of day.entries) if (!e.auto) count.set(e.type, (count.get(e.type) || 0) + 1);
+  const { group, other } = C.typeBlocks(data), extras = new Set(data.types.flatMap((t) => t.extras || [])); // Gutschriften kommen von selbst dazu
+  const list = [...group, ...other].filter((t) => !extras.has(t.id)).map((t, i) => [t, count.get(t.id) || 0, i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]), used = list.filter((x) => x[1]);
+  return (used.length > 3 ? used : list).slice(0, 8).map((x) => x[0]); // am Anfang ist noch nichts häufig
+}
+// Leerer Tag: Dienst wählen, dann geht es beim nächsten Tag weiter. Sonst den vorhandenen Dienst austauschen.
+function popDuties(date) {
+  if (!C.movable(data, date).length) return `<div class="popadd"><div class="row nowrap"><span class="muted grow">Dienst eintragen</span><button class="small" data-a="popstep" data-v="1">Frei, weiter ›</button></div>${quickPalette('popadd')}</div>`;
+  const duties = C.movable(data, date), name = (e) => { const t = C.typeById(data, e.type); return esc(t.short || t.name); };
+  const e = duties.find((x) => x.id === pop.swap);
+  if (e) return `<div class="popadd"><div class="row nowrap"><span class="muted grow">Statt ${name(e)}</span><button class="small" data-a="popswap" data-v="">Abbrechen</button></div>${quickPalette('popreplace', e.type, '<button class="none" data-a="popreplace" data-v="">Kein Dienst</button>')}</div>`;
+  return duties.length ? `<div class="row" style="margin-bottom:.5rem">${duties.map((x) => `<button class="grow" data-a="popswap" data-v="${x.id}">${ic('swap')} ${duties.length > 1 ? name(x) + ' ändern' : 'Anderer Dienst'}</button>`).join('')}</div>` : '';
+}
+function dutyInfo(t, extra = []) {
+  const span = (a, b) => `${a} bis ${b} Uhr${b < a ? ' am nächsten Tag' : ''}`;
+  const times = C.shortTimes(t).length ? [span(t.start, t.end), ...(t.start2 && t.end2 && t.start2 !== t.end2 ? [span(t.start2, t.end2)] : [])] : [];
+  return `<div class="item">${badge(t)}<div class="body" style="cursor:auto">${t.name === t.short ? '' : `<b>${typeName(t)}</b>`}${times.map((x) => `<div>${esc(x)}</div>`).join('')}${extra.filter(Boolean).map((x) => `<div class="detail">${x}</div>`).join('')}</div></div>`;
+}
+const nightBefore = (types) => { const t = types.find((x) => x.group === 'dienst' && x.start && x.end && x.end < x.start && C.shortTimes(x).length); return t ? `<div class="muted">In der Früh noch ${esc(t.short || t.name)} vom Vortag, bis ${esc(t.end)} Uhr</div>` : ''; };
+const noteText = (s) => (s && plain_lines(s).trim() ? `<div class="popnote">${esc(plain_lines(s).trim())}</div>` : '');
+const taskInfo = (x) => `${esc(x.time)} ${esc(x.label)}${x.count ? ` · ${esc(x.count)}×` : ''}${x.note ? ' · ' + esc(x.note) : ''}`;
+function planInfo(plan, date) {
+  const types = new Map(plan.types.map((t) => [t.id, t]));
+  const items = C.planDay(plan, date).items;
+  return nightBefore(C.planDay(plan, C.addDays(date, -1)).shifts)
+    + (plan.days[date]?.entries || []).filter((e) => types.has(e.type)).map((e) => dutyInfo(types.get(e.type), (e.tasks || []).map(taskInfo))).join('')
+    + items.map((x) => `<div class="item"><div class="body" style="cursor:auto">${planItem(x)}${noteText(x.detail)}</div></div>`).join('');
+}
+function ownInfo(date) {
+  const day = C.getDay(data, date), typesOf = (d) => C.getDay(data, d).entries.map((e) => C.typeById(data, e.type)).filter(Boolean);
+  const duties = day.entries.map((e) => {
+    const t = C.typeById(data, e.type), min = t && C.entryMinutes(data, e);
+    if (!t) return '';
+    const alarms = date < C.today() || !rings() || C.alarmsMuted(data, C.parse(date).getTime()) ? [] : (t.alarms || []).filter((a) => a.on && !(e.alarmsOff || []).includes(a.id) && !C.isSkipped(data, `s|${e.id}|${a.id}`));
+    return dutyInfo(t, [min ? `${C.fmtHours(min)} Arbeitszeit` : '', ...(e.tasks || []).map(taskInfo), ...alarms.map((a) => `${ic('alarm', 'gold')} ${esc(alarmText(a))}${a.note ? ' · ' + esc(a.note) : ''}`)]);
+  }).join('');
+  const reminders = (day.reminders || []).filter((r) => r.on && r.time).map((r) => `<div class="item"><div class="body" style="cursor:auto">${ic('bell')} ${esc(r.time)} ${esc(r.note || 'Erinnerung')}</div></div>`).join('');
+  return nightBefore(typesOf(C.addDays(date, -1))) + duties + C.itemsBetween(data, date, date).map((o) => itemLine(o) + noteText(o.detail) + (o.item.checks || []).map((x) => checkRow(o.item, o.key, x)).join('')).join('') + reminders;
+}
+
+// Nach einer Änderung im Popup: Kalender und, falls offen, das Blatt darunter
+function refresh() { if (sheetStack.length) redraw(); render(); }
 function openSheet(fn, push = true) {
-  if (push) sheetStack.push(fn);
+  if (push) { sheetStack.push(fn); closePop(); hideUndo(); allTypes = false; }
   const el = $('#sheet');
   el.hidden = false;
   const [title, html] = fn();
@@ -533,6 +727,7 @@ function openSheet(fn, push = true) {
 }
 const redraw = () => { const y = $('#sheet').scrollTop; openSheet(sheetStack[sheetStack.length - 1], false); $('#sheet').scrollTop = y; };
 function closeSheet() {
+  closePop();
   exitFullViewer();
   document.documentElement.classList.remove('viewer-open');
   sheetStack.pop();
@@ -554,10 +749,10 @@ function daySheet(date) {
           <select data-c="task" data-f="label" class="grow">${data.taskLabels.map((l) => `<option ${l === x.label ? 'selected' : ''}>${esc(l)}</option>`).join('')}${data.taskLabels.includes(x.label) ? '' : `<option selected>${esc(x.label)}</option>`}</select>
           <input type="number" min="0" data-c="task" data-f="count" value="${esc(x.count ?? '')}" placeholder="Anz." style="width:4.5rem">
           <input data-c="task" data-f="note" value="${esc(x.note)}" placeholder="Notiz" class="grow">
-          <select data-c="task" data-f="alarm" style="width:auto" aria-label="Wecker">${opts({ '': '🔕 kein Wecker', ton: '⏰ Ton', vib: '📳 nur Vibration' }, !x.alarm ? '' : x.vib ? 'vib' : 'ton')}</select>
+          <select data-c="task" data-f="alarm" style="width:auto" aria-label="Wecker">${opts({ '': 'kein Wecker', ton: 'Ton', vib: 'nur Vibration' }, !x.alarm ? '' : x.vib ? 'vib' : 'ton')}</select>
           <button class="small danger" data-a="deltask">✕</button></div>`).join('');
-      return `<div class="card"><div class="row nowrap">${badge(t)}<span class="grow">${typeName(t)}<div class="detail">${C.fmtHours(C.entryMinutes(data, e))}</div></span><button class="small danger" data-a="delentry" data-v="${e.id}">Entfernen</button></div>
-        ${(t.alarms || []).map((a) => `<label class="check"><input type="checkbox" data-c="alarmday" data-e="${e.id}" data-v="${a.id}" ${a.on && !(e.alarmsOff || []).includes(a.id) && !C.isSkipped(data, `s|${e.id}|${a.id}`) ? 'checked' : ''} ${a.on ? '' : 'disabled'}>⏰ ${esc(alarmText(a))}${a.note ? ' – ' + esc(a.note) : ''}</label>`).join('')}
+      return `<div class="card"><div class="row nowrap">${badge(t)}<span class="grow">${typeName(t)}<div class="detail">${C.fmtHours(C.entryMinutes(data, e))}</div></span><button class="small danger" data-a="delentry" data-v="${e.id}">Entfernen</button></div>${C.movable(data, date).includes(e) ? `<button class="small" data-a="swap" data-v="${e.id}" style="margin:.4rem 0">${ic('swap')} Verschieben oder tauschen</button>` : ''}
+        ${(t.alarms || []).map((a) => `<label class="check"><input type="checkbox" data-c="alarmday" data-e="${e.id}" data-v="${a.id}" ${a.on && !(e.alarmsOff || []).includes(a.id) && !C.isSkipped(data, `s|${e.id}|${a.id}`) ? 'checked' : ''} ${a.on ? '' : 'disabled'}>${ic('alarm', 'gold')} ${esc(alarmText(a))}${a.note ? ' – ' + esc(a.note) : ''}</label>`).join('')}
         ${night || e.tasks?.length ? `<div>${tasks}<button class="small" data-a="addtask" data-v="${e.id}">+ Durchgang / Aufgabe</button></div>` : `<button class="small" data-a="addtask" data-v="${e.id}">+ Aufgabe</button>`}
         <div class="row nowrap"><label class="field grow">Mehrzeit (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="overtime" value="${esc(e.overtime ?? '')}"></label><label class="field grow">Früher gegangen (Minuten)<input type="number" min="0" data-c="extra" data-e="${e.id}" data-f="early" value="${esc(e.early ?? '')}"></label></div></div>`;
     }).join('');
@@ -565,10 +760,37 @@ function daySheet(date) {
     return [esc(dfmt(date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })), `<div data-date="${date}">${C.holiday(date) ? `<div class="warn" style="text-align:center;margin-bottom:.4rem">${esc(C.holiday(date))}</div>` : ''}
       <div class="row nowrap"><button data-a="daystep" data-v="-1">‹ Vortag</button><span class="grow"></span><button data-a="daystep" data-v="1">Folgetag ›</button></div>
       ${entries}
-      <h2>Schicht dazu</h2>${shiftPalette('addentry')}
+      <h2>Schicht dazu</h2>${quickPalette('addentry')}
       <h2>Termine &amp; ToDos</h2><div class="card">${items.map((o) => itemLine(o)).join('') || '<span class="muted">Noch nichts.</span>'}<div style="margin-top:.5rem"><button class="small primary" data-a="new" data-v="${date}">+ Neu</button></div></div>
       <h2>Erinnerungen</h2><div class="card">${reminders}<button class="small" data-a="addrem">+ Erinnerung</button></div></div>`];
   };
+}
+
+// ----- Dienst verschieben oder tauschen -----
+let swapTo = '';
+function swapSheet(date, entryId) {
+  return () => {
+    const day = (d) => esc(dfmt(d, { weekday: 'long', day: 'numeric', month: 'long' }));
+    const t = C.typeById(data, C.getDay(data, date).entries.find((e) => e.id === entryId)?.type);
+    if (!t) return ['Verschieben oder tauschen', '<div class="card">Diesen Dienst gibt es nicht mehr.</div>'];
+    const there = swapTo && swapTo !== date ? C.movable(data, swapTo) : [];
+    const button = (id, text, main) => `<button class="${main ? 'primary' : ''}" data-a="doswap" data-v="${id}">${text}</button>`;
+    const label = (e) => esc(C.typeById(data, e.type).short || C.typeById(data, e.type).name);
+    return ['Verschieben oder tauschen', `<div data-date="${date}" data-entry="${entryId}"><div class="card">${shiftText(t)}<div class="detail">${day(date)}</div></div>
+      <label class="field">Auf welchen Tag?<input type="date" data-c="swapto" value="${esc(swapTo)}"></label>
+      ${!swapTo ? '' : swapTo === date ? '<div class="card warn">Das ist derselbe Tag.</div>' : `<div class="card"><b>${day(swapTo)}</b><div>${C.getDay(data, swapTo).entries.map((e) => C.typeById(data, e.type)).filter(Boolean).map(shiftText).join('<br>') || '<span class="muted">nichts eingetragen</span>'}</div></div>
+        <div class="stack">${there.map((e, i) => button(e.id, `Mit ${label(e)} tauschen`, !i)).join('')}${button('', there.length ? `Nur verschieben, ${there.map(label).join(' und ')} bleibt` : 'Auf diesen Tag verschieben', !there.length)}</div>`}
+      <div class="muted" style="margin-top:.6rem">Aufgaben, Mehrzeit und Wecker gehen mit. Termine, Notizen und Erinnerungen bleiben an ihrem Tag.</div></div>`];
+  };
+}
+
+// Beim Eintragen: Welcher Dienst ist an diesem Tag? Auch ein Nachtdienst, der in der Früh noch läuft.
+function dutyHint(date) {
+  if (!date) return '';
+  const types = (d) => C.getDay(data, d).entries.filter((e) => !e.auto).map((e) => C.typeById(data, e.type)).filter(Boolean);
+  const night = types(C.addDays(date, -1)).find((t) => t.group === 'dienst' && t.start && t.end && t.end < t.start && C.shortTimes(t).length);
+  const lines = [...(night ? [`${badge(night)} bis ${esc(night.end)} (vom Vortag)`] : []), ...types(date).map(shiftText)];
+  return lines.length ? `<div class="muted">An diesem Tag:</div>${lines.join('<br>')}` : data.types.length ? '<div class="muted">An diesem Tag ist kein Dienst eingetragen.</div>' : '';
 }
 
 const alarmText = (a) => {
@@ -585,26 +807,72 @@ function itemSheet(id, key, date, kind = 'todo') {
     const title = o?.title ?? item.title;
     const detail = plain_lines(o?.detail ?? item.detail);
     const r = item.reminder || {}, note = item.kind === 'note';
-    return [id ? 'Bearbeiten' : 'Neuer Eintrag', `<form id="itemform" data-id="${id || ''}" data-new="${esc(draft?.id || '')}" data-k="${key || ''}">
+    return [id ? 'Bearbeiten' : 'Neuer Eintrag', `<form id="itemform" data-mount="itemform" data-id="${id || ''}" data-new="${esc(draft?.id || '')}" data-k="${key || ''}">
       <label class="field">Art<select name="kind" data-c="kind">${opts({ todo: 'ToDo (nur du)', note: 'Notiz ohne Datum (nur du)', event: 'Termin', birthday: 'Geburtstag', memorial: 'Todestag' }, item.kind)}</select></label>
-      <label class="field">Titel<input name="title" value="${esc(title)}" required></label>
-      <label class="field">Notiz<textarea name="detail" rows="${note ? 3 : 5}">${esc(detail)}</textarea></label>
-      <div class="muted">Liste zum Abhaken</div><div id="checks">${(item.checks || []).map((x) => checkRow(item, key, x, true)).join('')}</div><button type="button" class="small" data-a="addcheck" data-id="${esc(item.id)}" data-k="${esc(key || '')}">+ Zeile</button>
+      <label class="field">Titel<input name="title" value="${esc(title)}" placeholder="${id ? '' : 'z. B. Zahnarzt 14.1. 10:30'}" autocomplete="off" required></label><div id="readhint"></div>
       <fieldset id="dated" ${note ? 'hidden disabled' : ''}>
       <div class="row nowrap"><label class="field grow">Datum<input type="date" name="date" value="${occ.date || C.today()}" required></label><label class="field grow">Uhrzeit<input type="time" name="time" value="${esc(item.time)}"></label></div>
+      <div id="dutyhint">${dutyHint(occ.date || C.today())}</div>
+      <div class="muted" style="margin-top:.5rem">Erinnerung</div><div class="chips" id="remind">${[['', 'keine'], ['1h', '1 Stunde vorher'], ['tag', 'am Vortag']].map(([k, l]) => `<button type="button" data-a="remind" data-v="${k}">${l}</button>`).join('')}</div><div class="muted" id="remindhint"></div></fieldset>
+      <details id="more" ${note || (id && (detail.trim() || item.checks?.length || item.repeat !== 'none' || !item.private)) ? 'open' : ''}><summary>Mehr Optionen</summary>
+      <label class="field">Notiz<textarea name="detail" rows="${note ? 3 : 5}">${esc(detail)}</textarea></label>
+      <div class="muted">Liste zum Abhaken</div><div id="checks">${(item.checks || []).map((x) => checkRow(item, key, x, true)).join('')}</div><button type="button" class="small" data-a="addcheck" data-id="${esc(item.id)}" data-k="${esc(key || '')}">+ Zeile</button>
+      <fieldset id="dated2" ${note ? 'hidden disabled' : ''}>
       <label class="field">Wiederholung<select name="repeat">${opts(C.REPEAT, item.repeat)}</select></label>
       <label class="field">Sichtbarkeit<select name="vis">${opts({ private: 'Privat – wird nie geteilt', family: 'Familie – Termin oder Geburtstag zeigen', work: 'Arbeit – kann geteilt werden', open: 'Geburtstag: darf geteilt werden' }, item.work ? 'work' : item.family ? 'family' : item.private === false ? 'open' : 'private')}</select></label>
       <label class="field">Erinnern um<input type="time" name="rtime" value="${esc(r.time)}"></label>
       <label class="check"><input type="checkbox" name="rbefore" ${r.dayBefore ? 'checked' : ''}>am Vortag</label>
       <label class="field">Art der Erinnerung<select name="rkind">${opts({ leise: 'leise Mitteilung', ton: 'Wecker mit Ton', vib: 'Wecker nur mit Vibration' }, !r.alarm ? 'leise' : r.vib ? 'vib' : 'ton')}</select></label>
-      <label class="field">Text beim Klingeln<input name="rnote" value="${esc(r.note)}"></label></fieldset>
-      <div class="row"><button class="primary" type="submit">Speichern</button>${id ? `<button type="button" class="danger" data-a="delitem" data-id="${id}" data-k="${key}">Löschen</button>${item.repeat !== 'none' ? `<button type="button" class="danger" data-a="skipitem" data-id="${id}" data-k="${key}">Nur diesen Termin löschen</button>` : ''}` : ''}</div></form>`];
+      <label class="field">Text beim Klingeln<input name="rnote" value="${esc(r.note)}"></label></fieldset></details>
+      <div class="row savebar"><button class="primary grow" type="submit">Speichern</button>${id ? `<button type="button" class="danger" data-a="delitem" data-id="${id}" data-k="${key}">Löschen</button>${item.repeat !== 'none' ? `<button type="button" class="danger" data-a="skipitem" data-id="${id}" data-k="${key}">Nur diesen Termin löschen</button>` : ''}` : ''}</div></form>`];
   };
 }
+// ----- Formular: Erinnerung mit einem Tipp, Tag und Uhrzeit aus dem Titel -----
+const minus1h = (time) => { const m = C.minutes(time) - 60; return { time: `${C.pad(Math.floor(((m + 1440) % 1440) / 60))}:${C.pad((m + 1440) % 60)}`, before: m < 0 }; };
+function drawRemind() {
+  const f = $('#itemform').elements, t = f.rtime.value, before = f.rbefore.checked, h = f.time.value && minus1h(f.time.value);
+  const now = !t ? '' : h && h.time === t && h.before === before ? '1h' : before ? 'tag' : 'eigen';
+  for (const b of $('#remind').children) b.classList.toggle('on', b.dataset.v === now);
+  const day = t && f.date.value && dfmt(before ? C.addDays(f.date.value, -1) : f.date.value, { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#remindhint').textContent = t ? `${{ leise: 'Leise Mitteilung', ton: 'Wecker mit Ton', vib: 'Wecker mit Vibration' }[f.rkind.value]} ${day ? `am ${day} ` : ''}um ${t}. Ändern unter „Mehr Optionen“.` : '';
+  return now;
+}
+function setRemind(kind) {
+  const f = $('#itemform').elements;
+  if (kind === '1h' && !f.time.value) { toast('Trag zuerst eine Uhrzeit ein.'); f.time.focus(); return; }
+  const h = kind === '1h' ? minus1h(f.time.value) : { time: kind ? '18:00' : '', before: !!kind };
+  f.rtime.value = h.time; f.rbefore.checked = h.before;
+  drawRemind();
+}
+// Nur bei neuen Einträgen und nur, solange Tag und Uhrzeit nicht selbst eingestellt wurden
+let readFrom = null; // { date, time } vor dem Lesen | false: nicht lesen
+function readTitle() {
+  const form = $('#itemform'), f = form.elements;
+  if (form.dataset.id || readFrom === false) return null;
+  readFrom ||= { date: f.date.value, time: f.time.value };
+  const r = f.kind.value === 'note' ? null : C.parseEntry(f.title.value), hour = drawRemind() === '1h';
+  f.date.value = r?.date || readFrom.date; f.time.value = r?.time || readFrom.time;
+  if (hour) setRemind(f.time.value ? '1h' : '');
+  $('#dutyhint').innerHTML = dutyHint(f.date.value);
+  $('#readhint').innerHTML = r ? `<div class="card readhint"><div>Erkannt: <b>${esc(r.title)}</b>, ${esc(dfmt(f.date.value, { weekday: 'long', day: 'numeric', month: 'long', ...(f.date.value.slice(0, 4) === C.today().slice(0, 4) ? {} : { year: 'numeric' }) }))}${r.time ? `, ${r.time} Uhr` : ''}</div><button type="button" class="small" data-a="readoff">Nicht übernehmen</button></div>` : '';
+  drawRemind();
+  return r;
+}
+function formInput(el) {
+  if (el.name === 'title') return void readTitle();
+  if (!['date', 'time', 'rtime', 'rbefore', 'rkind'].includes(el.name)) return;
+  if (el.name === 'date') $('#dutyhint').innerHTML = dutyHint(el.value);
+  // selbst eingestellt: Der Titel ändert Tag und Uhrzeit nicht mehr, der erkannte Text fällt aber weiterhin weg
+  if (el.name === 'date' || el.name === 'time') { const r = readFrom && C.parseEntry($('#itemform').elements.title.value); if (r) { $('#itemform').elements.title.value = r.title; $('#readhint').innerHTML = ''; } readFrom = false; }
+  if (el.name === 'time' && $('#remind .on')?.dataset.v === '1h') setRemind(el.value ? '1h' : ''); else drawRemind();
+}
+mounts.itemform = () => { readFrom = null; drawRemind(); };
 const plain_lines = (html) => String(html || '').split('<br>').map(plain).join('\n');
 
 function submitItem(form) {
+  const read = readTitle();
   const f = Object.fromEntries(new FormData(form));
+  if (read) f.title = read.title;
   const id = form.dataset.id || form.dataset.new, key = form.dataset.k;
   if (f.kind === 'note') Object.assign(f, { date: '', time: '', repeat: 'none', vis: 'private', rtime: '' });
   const rows = [...form.querySelectorAll('.checkrow')].map((el) => ({ id: el.dataset.cid, text: el.querySelector('input:not([type=checkbox])').value.trim(), on: el.querySelector('[type=checkbox]').checked })).filter((x) => x.text);
@@ -644,7 +912,7 @@ function submitItem(form) {
 function typesSheet() {
   const { group, other } = C.typeBlocks(data);
   const card = (t) => `<div class="card row nowrap" data-a="type" data-v="${t.id}" role="button">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : C.GROUPS[t.group])}${t.alarms.length ? ' · ' + t.alarms.length + ' Wecker' : ''}</div></span></div>`;
-  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${group.length && other.length ? '<h2>Wohngruppe</h2>' : ''}${group.map(card).join('')}${other.length ? `<h2>Weitere Schichten</h2>${other.map(card).join('')}` : ''}${missingStarter(data).length ? `<h2>Standard-Dienste</h2><div class="card"><button data-a="starter">✨ ${missingStarter(data).length} fehlende ergänzen</button><div class="muted" style="margin-top:.4rem">Kürzel, Zeiten und Farben sind schon eingestellt, Wecker nicht. Vorhandene Schichtarten bleiben unverändert.</div></div>` : ''}`];
+  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${group.length && other.length ? '<h2>Wohngruppe</h2>' : ''}${group.map(card).join('')}${other.length ? `<h2>Weitere Schichten</h2>${other.map(card).join('')}` : ''}${missingStarter(data).length ? `<h2>Standard-Dienste</h2><div class="card"><button data-a="starter">${ic('sparkle')} ${missingStarter(data).length} fehlende ergänzen</button><div class="muted" style="margin-top:.4rem">Kürzel, Zeiten und Farben sind schon eingestellt, Wecker nicht. Vorhandene Schichtarten bleiben unverändert.</div></div>` : ''}`];
 }
 
 function typeSheet(id) {
@@ -656,7 +924,7 @@ function typeSheet(id) {
       ${a.anchor === 'fixed' ? `<label class="field">Uhrzeit<input type="time" data-c="al" data-f="time" value="${esc(a.time)}"></label>`
         : `<div class="row nowrap"><label class="field grow">Minuten<input type="number" min="0" data-c="al" data-f="minutes" value="${Math.abs(a.offset || 0)}"></label><label class="field grow">vorher / nachher<select data-c="al" data-f="dir">${opts({ '-1': 'vorher', 1: 'nachher' }, a.offset > 0 ? 1 : -1)}</select></label></div>`}
       <label class="check"><input type="checkbox" data-c="al" data-f="dayBefore" ${a.dayBefore ? 'checked' : ''}>am Vortag</label>
-      <label class="field">Klingeln<select data-c="al" data-f="vib">${opts({ '': '⏰ Ton und Vibration', 1: '📳 nur Vibration' }, a.vib ? '1' : '')}</select></label>
+      <label class="field">Klingeln<select data-c="al" data-f="vib">${opts({ '': 'Ton und Vibration', 1: 'nur Vibration' }, a.vib ? '1' : '')}</select></label>
       <label class="field">Notiz beim Klingeln<input data-c="al" data-f="note" value="${esc(a.note)}"></label>
       <button class="small danger" data-a="delalarm" data-v="${a.id}">Wecker löschen</button></div>`).join('');
     const time = (f, l) => `<label class="field grow">${l}<input type="time" data-c="ty" data-f="${f}" value="${esc(t[f])}"></label>`;
@@ -756,17 +1024,28 @@ async function googleLogin() {
     }
     if (got) {
       googleWait = null;
-      account = { ...got, isNew: undefined };
-      data.settings.server = server;
-      saveAccount();
-      await sync();
-      redraw();
-      toast(got.isNew ? 'Konto angelegt.' : 'Angemeldet.');
+      if (await signedIn({ ...got, isNew: undefined })) toast(got.isNew ? 'Konto angelegt.' : 'Angemeldet.'); else redraw();
       return;
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
   if (googleWait === wait) { googleWait = null; redraw(); toast('Die Anmeldung hat zu lange gedauert. Bitte nochmal versuchen.'); }
+}
+
+// Alles zum Teilen des gezeigten Monats an einer Stelle
+function shareMenu() {
+  const row = (act, icon, title, sub, v = '') => `<div class="mrow" data-a="${act}" data-v="${v}" role="button" tabindex="0"><span class="ic">${ic(icon)}</span><span class="grow"><b>${title}</b><div class="muted" style="white-space:normal">${sub}</div></span><span class="go">›</span></div>`;
+  const live = 'Immer aktuell, öffnet sich im Browser';
+  const links = !account ? row('sharing', 'link', 'Link senden', `${live}. Dafür brauchst du einmal ein Konto.`)
+    : !data.shares.length ? row('editshare', 'link', 'Link senden', `${live}. Zuerst wählst du, was sichtbar ist.`)
+      : data.shares.map((s) => row('sendshare', 'link', `Link senden: ${esc(s.name)}`, live, s.id)).join('');
+  return [`${esc(monthName(month))} teilen`, `${links}${row('shareimage', 'chat', 'Bild per WhatsApp', 'Nur dieser Monat, so wie er jetzt ist')}${row('print', 'print', 'Drucken oder als PDF', 'Ein A4-Blatt')}
+    <div class="muted" style="margin-top:.6rem">Private Notizen, ToDos und Termine sind nie dabei.</div>`];
+}
+
+function printPlan(p, m) {
+  $('#print').innerHTML = printHtml(p, m);
+  P.print(`Dienstplan ${monthName(m)}`);
 }
 
 function sharingSheet() {
@@ -811,7 +1090,7 @@ const linksSheet = () => ['Link mit mehreren Codes', `<form id="linksform"><div 
   <button class="primary" type="submit" style="margin-top:.6rem">Link senden</button></form>`];
 
 function shareSheet(id) {
-  const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false, family: false };
+  const draft = id ? null : { ...S.newShareSecret(), name: '', ownerName: '', groups: [...C.DEFAULT_SHARE_GROUPS], times: true, tasks: false, workEvents: false, birthdays: false, family: false, notes: false };
   return () => {
     const s = draft || data.shares.find((x) => x.id === id);
     const check = (name, label, on, value = '') => `<label class="check"><input type="checkbox" name="${name}" value="${value}" ${on ? 'checked' : ''}>${label}</label>`;
@@ -820,15 +1099,15 @@ function shareSheet(id) {
       <label class="field">Für wen? (nur für dich)<input name="name" value="${esc(s.name)}" required placeholder="z. B. Familie"></label>
       <label class="field">Dein Name, den die anderen sehen<input name="ownerName" value="${esc(s.ownerName || data.shares[0]?.ownerName || '')}"></label>
       <h2>Sichtbar ist</h2><div class="card">${Object.entries(C.GROUPS).map(([k, l]) => check('group', l, s.groups.includes(k), k)).join('')}</div>
-      <div class="card">${check('times', 'Uhrzeiten der Dienste', s.times)}${check('tasks', 'Nachtdienst-Aufgaben', s.tasks)}${check('workEvents', 'Termine mit „Arbeit“', s.workEvents)}${check('birthdays', 'freigegebene Geburtstage', s.birthdays)}${check('family', 'Einträge mit „Familie“', s.family)}</div>
-      <div class="muted">Private Termine, ToDos, Notizen und Erinnerungen werden nie geteilt.</div>
+      <div class="card">${check('times', 'Uhrzeiten der Dienste', s.times)}${check('tasks', 'Nachtdienst-Aufgaben', s.tasks)}${check('workEvents', 'Termine mit „Arbeit“', s.workEvents)}${check('birthdays', 'freigegebene Geburtstage', s.birthdays)}${check('family', 'Einträge mit „Familie“', s.family)}${check('notes', 'Notizen zu diesen Einträgen', s.notes)}</div>
+      <div class="muted">Private Einträge, ToDos, Notizen ohne Datum, Notizen bei Aufgaben und Erinnerungen werden nie geteilt.</div>
       <button class="primary" type="submit">Speichern</button></form>`];
   };
 }
 
 async function submitShare(form) {
   const f = new FormData(form);
-  const s = { ...window.shareDraft, name: f.get('name'), ownerName: f.get('ownerName'), groups: f.getAll('group'), times: f.has('times'), tasks: f.has('tasks'), workEvents: f.has('workEvents'), birthdays: f.has('birthdays'), family: f.has('family') };
+  const s = { ...window.shareDraft, name: f.get('name'), ownerName: f.get('ownerName'), groups: f.getAll('group'), times: f.has('times'), tasks: f.has('tasks'), workEvents: f.has('workEvents'), birthdays: f.has('birthdays'), family: f.has('family'), notes: f.has('notes') };
   change(() => { data.shares = [...data.shares.filter((x) => x.id !== s.id), s]; });
   closeSheet();
   await publishShare(s);
@@ -844,14 +1123,20 @@ function viewerSheet() {
   return [esc(viewing.plan.owner || 'Plan'), planHtml(viewing.plan, viewing.month, viewing.offline)];
 }
 
-function planHtml(plan, m, offline) {
-  const dates = gridDates(m);
-  const types = Object.fromEntries(plan.types.map((t) => [t.id, t]));
-  const rows = dates.filter((d) => d.slice(0, 7) === m && (plan.days[d] || plan.items.some((i) => i.date === d)));
-  return `<div class="row nowrap"><button data-a="vmonth" data-v="-1">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1">›</button></div>
-    <div class="muted">Stand: ${esc(new Date(plan.updated).toLocaleString('de-AT'))}${offline ? ' (ohne Verbindung)' : ''}</div>
-    <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${dates.map((d) => `<div class="cell ${(plan.days[d]?.entries || []).some((e) => C.isVacation(types[e.type])) ? 'vacday' : ''} ${d.slice(0, 7) !== m ? 'out' : ''} ${d === C.today() ? 'today' : ''}"><div class="num">${Number(d.slice(8))}</div>${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? shiftBox(t) : ''; }).join('')}</div>`).join('')}</div>
-    <div class="card">${rows.map((d) => `<div class="item"><b style="width:4.5rem">${esc(dfmt(d))}</b><div class="body">${(plan.days[d]?.entries || []).map((e) => { const t = types[e.type]; return t ? `<div>${badge(t)} ${typeName(t)} <span class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : '')}</span>${(e.tasks || []).map((x) => `<div class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</div>`).join('')}</div>` : ''; }).join('')}${plan.items.filter((i) => i.date === d).map((i) => `<div>${i.kind === 'birthday' ? '🎂' : '📌'} ${esc(i.time)} ${esc(i.title)}</div>`).join('')}</div></div>`).join('') || '<span class="muted">Keine Einträge.</span>'}</div>`;
+function planHtml(plan, m, offline, changed = {}) {
+  const now = C.today(), stamp = new Date(plan.updated).toLocaleString('de-AT', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const line = (d) => {
+    const { shifts, items } = C.planDay(plan, d);
+    const tasks = (plan.days[d]?.entries || []).flatMap((e) => e.tasks || []).map((x) => `<span class="detail">${esc(x.time)} ${esc(x.label)} ${x.count ? esc(x.count) + '×' : ''}</span>`);
+    return `<div class="dayrow"><b>${esc(dfmt(d))}</b><div class="grow">${[...shifts.map(shiftText), ...tasks, ...items.map(planItem)].join('<br>')}</div></div>`;
+  };
+  const rows = gridDates(m).filter((d) => d.slice(0, 7) === m && (plan.days[d] || plan.items.some((i) => i.date === d)));
+  const past = m === now.slice(0, 7) ? rows.filter((d) => d < now) : [], coming = rows.filter((d) => !past.includes(d));
+  return `<div class="row nowrap"><span class="muted grow">Stand: ${esc(stamp)}${offline ? ' (ohne Verbindung)' : ''}</span><button class="small" data-a="printplan">${ic('print')} Drucken</button></div>
+    <div class="card">${planSoon(plan)}</div>
+    <div class="row nowrap"><button data-a="vmonth" data-v="-1" aria-label="voriger Monat">‹</button><h2 class="grow" style="text-align:center">${esc(monthName(m))}</h2><button data-a="vmonth" data-v="1" aria-label="nächster Monat">›</button></div>
+    <div class="month" style="margin-top:.4rem">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<div class="wd">${d}</div>`).join('')}${gridDates(m).map((d) => { const { shifts } = C.planDay(plan, d); return `<div class="cell ${shifts.some(C.isVacation) ? 'vacday' : ''} ${d.slice(0, 7) !== m ? 'out' : ''} ${d === now ? 'today' : ''} ${C.parse(d).getDay() === 0 || C.holiday(d) ? 'sun' : ''} ${changed[d] ? 'chg' : ''}" data-a="planday" data-v="${d}" role="button" tabindex="0"><div class="num">${Number(d.slice(8))}</div>${shiftBoxes(shifts)}</div>`; }).join('')}</div>
+    <div class="card">${coming.map(line).join('') || '<span class="muted">Keine weiteren Einträge in diesem Monat.</span>'}${past.length ? `<details><summary class="muted" style="padding:.5rem 0;cursor:pointer">Frühere Tage</summary>${past.map(line).join('')}</details>` : ''}</div>`;
 }
 
 // ----- Import, Sicherung, Wecker -----
@@ -868,14 +1153,57 @@ function importSheet() {
     <button class="primary" data-a="applyimport">Übernehmen</button>`];
 }
 
+// ----- Sicherung -----
+const lastBackup = () => Number(localStorage.getItem('dk-backup')) || 0;
+const inDownloads = () => localStorage.getItem('dk-backup-dl') !== 'off';
+const hasData = () => data.types.length > 0 && (Object.values(data.days).some((d) => d.entries.length) || Object.values(data.items).some((i) => !i.deleted));
+// Legt eine Sicherung am Handy ab. Leere Daten nie: sie würden gute Sicherungen verdrängen.
+function backupNow() {
+  if (!P.canBackup || !hasData()) return '';
+  const error = P.backup(JSON.stringify(data), inDownloads());
+  // Liegt die Sicherung in der App, zählt sie. Sonst käme bei jedem Öffnen eine neue und verdrängte die alten.
+  if (error !== 'Speichern in der App') localStorage.setItem('dk-backup', Date.now());
+  if (error) localStorage.setItem('dk-backup-error', error); else localStorage.removeItem('dk-backup-error');
+  return error;
+}
+function weeklyBackup() {
+  if (Date.now() - lastBackup() < 7 * 864e5) return;
+  backupNow(); // ein Fehler steht unter Mehr → Sicherung
+}
+const backupName = (n) => { const m = n.match(/(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)/); return m ? `${dfmt(m[1], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}, ${m[2]}:${m[3]}` : n; };
+
 function backupSheet() {
-  return ['Sicherung als Datei', `<div class="card warn">Die Datei enthält alle deine Daten unverschlüsselt. Nicht in Gruppen weiterschicken.</div><div class="row"><button class="primary" data-a="exportfile">Speichern</button><button data-a="restorefile">Wiederherstellen</button></div>`];
+  const list = P.listBackups();
+  return ['Sicherung', `${account ? `<div class="card">${ic('ok', 'green')} <b>Mit deinem Konto gesichert</b><div class="muted">Auf einem neuen Handy meldest du dich nur an, dann ist alles wieder da.</div></div>` : `<div class="card"><b>Am besten mit Konto</b><div class="muted">Dann ist alles online gesichert, und auf einem neuen Handy ist nach dem Anmelden alles wieder da.</div><button data-a="sharing" style="margin-top:.6rem">Anmelden</button></div>`}
+    ${P.canBackup ? `<h2>Automatisch am Handy</h2><div class="card">Die App sichert jede Woche von selbst.<label class="check"><input type="checkbox" data-c="backupdl" ${inDownloads() ? 'checked' : ''}>Auch im Ordner Downloads/Dienstkalender</label>${localStorage.getItem('dk-backup-error') ? `<div class="warn">Beim letzten Mal hat das nicht geklappt: ${esc(localStorage.getItem('dk-backup-error'))}.</div>` : ''}<div class="muted">Diese Dateien bleiben, wenn die App gelöscht wird. Sie enthalten alles unverschlüsselt.</div><button class="small" data-a="backupnow" style="margin-top:.6rem">Jetzt sichern</button></div>
+    ${list.map((n) => `<div class="card row nowrap"><span class="grow">${esc(backupName(n))}</span><button class="small" data-a="restoreauto" data-v="${esc(n)}">Wiederherstellen</button></div>`).join('')}` : ''}
+    <h2>Als Datei</h2><div class="card"><div class="row"><button data-a="exportfile">Datei speichern</button><button data-a="restorefile">Aus Datei wiederherstellen</button></div><div class="muted" style="margin-top:.5rem">Nach einer Neuinstallation findest du die automatischen Sicherungen im Ordner Downloads/Dienstkalender. Die Datei enthält alles unverschlüsselt, bitte nicht weiterschicken.</div></div>`];
+}
+
+// Alle Daten ersetzen (Wiederherstellen, Import). Mit Konto gilt der neue Stand als Änderung von jetzt, sonst käme beim Abgleich der alte zurück.
+function replaceData(next) {
+  change(() => {
+    const before = data;
+    data = { ...next, stamps: before.stamps, stampsAt: before.stampsAt, updated: before.updated };
+    if (localStorage.getItem('dk-synced')) C.stampReplaced(before, data);
+  });
+}
+function restore(text) {
+  let saved;
+  try { saved = JSON.parse(text); } catch { saved = null; }
+  if (saved?.version !== 1 || !Array.isArray(saved.types) || !saved.days || !saved.items) throw new Error('Das ist keine Sicherung dieser App.');
+  if (!confirm('Aktuelle Daten durch die Sicherung ersetzen?')) return;
+  const unsaved = backupNow() === 'Speichern in der App';
+  // Codes, die es jetzt gibt, bleiben: gesperrte aus der Sicherung sollen nicht wieder aufleben
+  replaceData({ ...C.emptyData(), ...saved, ...(account ? { shares: data.shares, received: data.received } : {}) });
+  closeSheet();
+  toast(`Wiederhergestellt. „Rückgängig“ im Kalender nimmt es zurück.${unsaved ? ' Der Stand davor ließ sich nicht extra sichern.' : ''}`);
 }
 
 function alarmSheet() {
   const s = P.alarmStatus();
   if (!s) return ['Wecker', '<div class="card">Wecker gibt es nur in der Android-App.</div>'];
-  const row = (ok, label, which) => `<div class="card row nowrap"><span>${ok === null ? '❔' : ok ? '✅' : '❌'}</span><span class="grow">${label}</span><button class="small" data-a="setting" data-v="${which}">Öffnen</button></div>`;
+  const row = (ok, label, which) => `<div class="card row nowrap"><span>${ok === null ? ic('help') : ok ? ic('ok', 'green') : ic('no', 'red')}</span><span class="grow">${label}</span><button class="small" data-a="setting" data-v="${which}">Öffnen</button></div>`;
   return ['Wecker einrichten', row(s.notifications, 'Mitteilungen erlaubt', 'notifications') + row(s.exact, 'Exakte Wecker erlaubt', 'exact') + row(s.fullScreen, 'Anzeige über dem Sperrbildschirm', 'fullscreen') + row(s.battery, 'Akku: keine Einschränkungen', 'battery') + row(null, 'Xiaomi/POCO: „Autostart“ einschalten und unter „Weitere Berechtigungen“ die Anzeige am Sperrbildschirm und Pop-ups erlauben', 'app')
     + '<div class="row"><button class="primary" data-a="testalarm">Testwecker in 1 Minute</button><button data-a="testalarm" data-v="vib">Test nur mit Vibration</button></div><div class="muted">Danach das Handy sperren und warten. Bis das zuverlässig klappt, die Wecker in Shifter eingeschaltet lassen.</div>'];
 }
@@ -900,16 +1228,37 @@ function moveAll(date) {
   const list = C.overdueTodos(data);
   change(() => list.forEach((o) => C.reschedule(o, date)));
   render();
-  toast(`${list.length} ToDos verschoben. „Zurück“ im Kalender macht es rückgängig.`);
+  toast(`${list.length} ToDos verschoben.`, true);
 }
 
 const actions = {
-  tab: (el) => { tab = el.dataset.v; render(); window.scrollTo(0, 0); },
+  tab: (el) => { plusOpen = false; tab = el.dataset.v; render(); window.scrollTo(0, 0); },
   back: closeSheet,
   day: (el) => openSheet(daySheet(el.dataset.v)),
+  planday: (el) => openPop(el.dataset.v, viewing.plan),
+  popstep: (el) => openPop(C.addDays(pop.date, Number(el.dataset.v)), pop.plan),
+  popclose: closePop,
+  popadd: (el) => {
+    const t = C.typeById(data, el.dataset.v), day = pop.date;
+    change(() => C.addEntry(data, day, t.id));
+    refresh();
+    openPop(C.addDays(day, 1));
+    pop.back = day;
+    toast(`${dfmt(day)}: ${t.short || t.name} eingetragen.`, true);
+  },
+  popswap: (el) => { pop.swap = el.dataset.v; allTypes = false; drawPop(); },
+  popreplace: (el) => {
+    const day = pop.date, old = C.getDay(data, day).entries.find((e) => e.id === pop.swap), t = C.typeById(data, el.dataset.v);
+    if (!old || t?.id === old.type) { pop.swap = ''; return drawPop(); }
+    if (C.hasOwnDetails(data, old) && !confirm('An diesem Tag sind Mehrzeit oder Aufgaben eingetragen. Sie fallen mit dem alten Dienst weg. Trotzdem ändern?')) return;
+    change(() => C.replaceEntry(data, day, old.id, t?.id));
+    pop.swap = '';
+    refresh();
+    toast(`${dfmt(day)}: ${t ? `jetzt ${t.short || t.name}` : 'kein Dienst mehr'}.`, true);
+  },
   cell: (el) => {
     const d = el.dataset.v;
-    if (!paint) return openSheet(daySheet(d));
+    if (!paint) return openPop(d);
     change(() => {
       const found = C.getDay(data, d).entries.find((e) => e.type === paint);
       if (found) C.removeEntry(data, d, found.id); else C.addEntry(data, d, paint);
@@ -920,19 +1269,45 @@ const actions = {
   thismonth: () => { month = C.today().slice(0, 7); render(); },
   filter: (el) => { filter[el.dataset.v] = !filter[el.dataset.v]; render(); },
   view: () => { data.settings.view = data.settings.view === 'voll' ? 'kompakt' : 'voll'; persist(); render(); },
-  paint: () => { paint = paint === null ? '' : null; render(); },
-  pick: (el) => { paint = el.dataset.v; render(); },
-  undo,
+  paint: () => { paint = paint === null ? '' : null; allTypes = false; render(); },
+  alltypes: () => { allTypes = !allTypes; if (pop) drawPop(); else if (sheetStack.length) redraw(); else render(); },
+  pick: (el) => { paint = el.dataset.v; allTypes = false; render(); },
+  undo: () => { const back = pop?.back; undo(); hideUndo(); if (sheetStack.length) redraw(); if (back) openPop(back); },
   overdue: () => { tab = 'todos'; todoView = 'faellig'; search = ''; render(); },
   todoview: (el) => { todoView = el.dataset.v; render(); },
   moveall: (el) => moveAll({ today: C.today(), tomorrow: C.addDays(C.today(), 1), free: C.nextFreeDay(data) }[el.dataset.v]),
   item: (el) => openSheet(itemSheet(el.dataset.id, el.dataset.k)),
-  new: (el) => openSheet(itemSheet(null, null, el.dataset.v, el.dataset.kind)),
+  new: (el) => { plusOpen = false; openSheet(itemSheet(null, null, el.dataset.v, el.dataset.kind)); },
   delitem: (el) => { if (!confirm('Ganzen Eintrag (alle Wiederholungen) löschen?')) return; change(() => (data.items[el.dataset.id] = { id: el.dataset.id, deleted: true, updated: Date.now() })); closeSheet(); },
   skipitem: (el) => { change(() => { const { item, key } = occFrom(el); item.overrides ||= {}; item.overrides[key] = { ...item.overrides[key], skip: true }; item.updated = Date.now(); }); closeSheet(); },
   daystep: (el) => { sheetStack[sheetStack.length - 1] = daySheet(C.addDays(sheetDate(), Number(el.dataset.v))); redraw(); },
   addentry: (el) => { change(() => C.addEntry(data, sheetDate(), el.dataset.v)); redraw(); },
   delentry: (el) => { change(() => C.removeEntry(data, sheetDate(), el.dataset.v)); redraw(); },
+  swap: (el) => { swapTo = ''; openSheet(swapSheet(sheetDate(), el.dataset.v)); },
+  doswap: (el) => {
+    const from = sheetDate(), id = $('#sheet [data-entry]').dataset.entry, to = swapTo;
+    change(() => C.moveEntry(data, from, to, id, el.dataset.v));
+    closeSheet();
+    toast(`${el.dataset.v ? 'Getauscht' : 'Verschoben'}.`, true);
+  },
+  ring: (el) => {
+    localStorage.setItem('dk-ring', el.dataset.v);
+    plan();
+    if (sheetStack[sheetStack.length - 1] === ringSheet) {
+      sheetStack.pop();
+      if (sheetStack[sheetStack.length - 1] === sharingSheet) sheetStack.pop();
+      sheetStack.push(null); // closeSheet nimmt den obersten weg und zeichnet den Rest
+      closeSheet();
+    } else render();
+  },
+  share: () => openSheet(shareMenu),
+  shareimage: () => { waMonth = month; openSheet(waSheet); },
+  print: () => {
+    const cfg = { name: '', ownerName: data.shares.find((s) => s.ownerName)?.ownerName || '', groups: C.DEFAULT_SHARE_GROUPS, times: true };
+    printPlan(C.buildShare(data, cfg, month + '-15'), month);
+  },
+  report: () => { $('#print').innerHTML = reportHtml(data, month, data.shares[0]?.ownerName || data.settings.scanName || ''); P.print(`Stunden ${monthName(month)}`, true); },
+  printplan: () => printPlan(viewing.plan, viewing.month),
   addtask: (el) => { change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === el.dataset.v); (e.tasks ||= []).push({ id: C.uid(), time: '', label: data.taskLabels[0] || 'Aufgabe', count: '', note: '' }); day.updated = Date.now(); }); redraw(); },
   deltask: (el) => { const row = el.closest('[data-task]'); change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === row.dataset.e); e.tasks = e.tasks.filter((x) => x.id !== row.dataset.task); day.updated = Date.now(); }); redraw(); },
   addrem: () => { change(() => { const day = C.getDay(data, sheetDate(), true); day.reminders ||= []; day.reminders.push({ id: C.uid(), time: '09:00', note: '', on: true }); day.updated = Date.now(); }); redraw(); },
@@ -987,13 +1362,13 @@ const actions = {
     redraw();
   },
   syncnow: async () => { await sync(); redraw(); toast('Gesichert.'); },
-  logout: () => { account = null; localStorage.removeItem('dk-account'); redraw(); },
+  logout: async () => { await sync().catch(() => {}); /* noch nicht Gesichertes mitnehmen */ account = null; localStorage.removeItem('dk-account'); redraw(); },
   received: () => openSheet(receivedSheet),
   forgot: () => openSheet(forgotSheet),
-  pinwidget: () => {
+  pinwidget: (el) => {
     updateWidget();
     const how = 'Sonst: Startbildschirm lange drücken → Widgets → Dienstkalender.';
-    toast(P.pinWidget() ? `Bestätige die Nachfrage. ${how}` : how);
+    toast(P.pinWidget(el.dataset.v === 'monat') ? `Bestätige die Nachfrage. ${how}` : how);
   },
   newrecovery: async () => {
     // beim Server nachfragen: der Code kann auf einem anderen Gerät erzeugt worden sein
@@ -1009,8 +1384,11 @@ const actions = {
     openSheet(viewerSheet);
   },
   delreceived: (el) => { change(() => data.received.splice(Number(el.dataset.v), 1)); redraw(); },
-  vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); linkMode ? renderLinkPage() : redraw(); },
-  linkplan: (el) => { viewing = { plan: linkPlans[Number(el.dataset.v)], month: C.today().slice(0, 7), offline: false }; renderLinkPage(); },
+  vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); dropNewMonth(); linkMode ? renderLinkPage() : redraw(); },
+  linkplan: (el) => { showLink(linkPlans[Number(el.dataset.v)]); renderLinkPage(); },
+  linkmonth: (el) => { viewing.month = el.dataset.v; dropNewMonth(); renderLinkPage(); },
+  linkseen: () => { viewing.link.changes = { days: {}, months: [] }; saveLinks(); renderLinkPage(); },
+  linkinstall: async () => { const p = installPrompt; installPrompt = null; await p?.prompt(); renderLinkPage(); },
   import: () => { imported = null; openSheet(importSheet); },
   starter: () => { const add = missingStarter(data); change(() => data.types.push(...add)); render(); if (sheetStack.length) redraw(); toast(`${add.length} Schichtarten hinzugefügt.`); },
   settings: () => { openSheet(settingsSheet); searchUpdate(); },
@@ -1026,7 +1404,7 @@ const actions = {
     redraw();
   },
   applyimport: () => {
-    change(() => { data = { ...imported.data, shares: data.shares, received: data.received, settings: { ...data.settings, ...imported.data.settings } }; });
+    replaceData({ ...imported.data, shares: data.shares, received: data.received, settings: { ...data.settings, ...imported.data.settings } });
     imported = null;
     sheetStack = [];
     $('#sheet').hidden = true;
@@ -1039,12 +1417,10 @@ const actions = {
   restorefile: async () => {
     const file = await P.pickFile('.json,application/json');
     if (!file) return;
-    const restored = JSON.parse(await file.text());
-    if (restored.version !== 1 || !Array.isArray(restored.types) || !restored.days || !restored.items) throw new Error('Das ist keine Sicherung dieser App.');
-    if (!confirm('Aktuelle Daten durch die Sicherung ersetzen?')) return;
-    change(() => (data = { ...C.emptyData(), ...restored }));
-    closeSheet();
+    restore(await file.text());
   },
+  restoreauto: (el) => restore(P.readBackup(el.dataset.v)),
+  backupnow: () => { const error = backupNow(); redraw(); toast(error ? `Das hat nicht geklappt: ${error}.` : hasData() ? 'Gesichert.' : 'Es gibt noch nichts zu sichern.'); },
   alarmsetup: () => openSheet(alarmSheet),
   setting: (el) => P.openSetting(el.dataset.v),
   picktone: () => P.pickTone((ok) => { if (!ok) toast('Dieser Ton lässt sich nicht verwenden. Bitte einen anderen wählen.'); else toast('Weckton geändert.'); if (sheetStack.length) redraw(); }),
@@ -1054,7 +1430,13 @@ const actions = {
     render();
   },
   unskip: (el) => { change(() => C.unskip(data, el.dataset.v)); render(); },
-  calsearch: () => { openSheet(searchSheet); $('#calsearch').focus(); },
+  calsearch: () => { calQuery = ''; calPick = ''; openSheet(searchSheet); },
+  calpick: (el) => { calPick = calPick === el.dataset.v ? '' : el.dataset.v; calQuery = ''; redraw(); },
+  hit: (el) => { month = el.dataset.v.slice(0, 7); render(); openPop(el.dataset.v); },
+  plus: () => { plusOpen = !plusOpen; render(); },
+  plusduty: () => { plusOpen = false; let d = C.today(); while (C.movable(data, d).length) d = C.addDays(d, 1); render(); openPop(d); },
+  remind: (el) => setRemind(el.dataset.v),
+  readoff: () => { const f = $('#itemform').elements; f.date.value = readFrom.date; f.time.value = readFrom.time; readFrom = false; $('#readhint').innerHTML = ''; $('#dutyhint').innerHTML = dutyHint(f.date.value); if ($('#remind .on')?.dataset.v === '1h' && !f.time.value) setRemind(''); drawRemind(); },
   addcheck: (el) => {
     $('#checks').insertAdjacentHTML('beforeend', checkRow({ id: el.dataset.id }, el.dataset.k, { id: C.uid(), text: '' }, true));
     $('#checks .checkrow:last-child input:not([type=checkbox])').focus();
@@ -1087,10 +1469,23 @@ const changes = {
     change(() => C.tick(item, el.dataset.k, el.closest('.checkrow').dataset.cid, el.checked));
     if (!sheetStack.length) render();
   },
-  kind: (el) => { const f = $('#dated'); f.hidden = f.disabled = el.value === 'note'; },
+  backupdl: (el) => localStorage.setItem('dk-backup-dl', el.checked ? 'on' : 'off'),
+  swapto: (el) => { swapTo = el.value; redraw(); },
+  ringhere: (el) => { localStorage.setItem('dk-ring', el.checked ? 'on' : 'off'); plan(); },
+  kind: (el) => { const note = el.value === 'note'; for (const f of [$('#dated'), $('#dated2')]) f.hidden = f.disabled = note; if (note) $('#more').open = true; readTitle(); },
   snooze: (el) => { data.settings.snooze = Number(el.value); persist(); },
   previewon: (el) => { data.settings.preview = { ...data.settings.preview, off: !el.checked }; persist(); redraw(); },
   previewtime: (el) => { if (el.value) { data.settings.preview = { ...data.settings.preview, time: el.value }; persist(); } },
+  hours: (el) => {
+    const h = { ...data.settings.hours }, f = el.dataset.f, n = el.value === '' ? undefined : Math.round(Number(el.value) * 60);
+    if (f === 'from') { if (/^\d{4}-\d{2}$/.test(el.value)) h.from = el.value; }
+    else if (f === 'month') h.months = { ...h.months, [month]: n };
+    else h[f] = n;
+    if (f === 'target') h.from ||= month;
+    data.settings.hours = h;
+    persist();
+    render();
+  },
   vacdays: (el) => { const v = (data.settings.vacation ||= {}); v.days = { ...v.days, [el.dataset.v]: el.value === '' ? undefined : Number(el.value) }; persist(); render(); },
   vaccount: (el) => { data.settings.vacation = { ...data.settings.vacation, count: el.value }; persist(); render(); },
   moveall: (el) => el.value && moveAll(el.value),
@@ -1141,9 +1536,9 @@ document.addEventListener('change', (ev) => {
   const c = ev.target.dataset.c;
   if (c && changes[c]) guard(() => changes[c](ev.target));
 });
-document.addEventListener('input', (ev) => { if (ev.target.id === 'search') { search = ev.target.value; drawTodoList(); } if (ev.target.id === 'calsearch') { calQuery = ev.target.value; $('#calhits').innerHTML = searchHits(); } });
+document.addEventListener('input', (ev) => { if (ev.target.form?.id === 'itemform') formInput(ev.target); if (ev.target.id === 'search') { search = ev.target.value; drawTodoList(); } if (ev.target.id === 'calsearch') { calQuery = ev.target.value; if (calPick) { calPick = ''; $('#calpicks .on')?.classList.remove('on'); } $('#calhits').innerHTML = searchHits(); } });
 // Eingabetaste in einer Liste: nächste Zeile statt speichern
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.matches('.checkrow input:not([type=checkbox])')) { ev.preventDefault(); if (ev.target.value.trim()) actions.addcheck($('[data-a=addcheck]')); } });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePop(); if (ev.key === 'Enter' && ev.target.matches('.cell, .item[data-a], .nexthit')) ev.target.click(); if (ev.key === 'Enter' && ev.target.matches('.checkrow input:not([type=checkbox])')) { ev.preventDefault(); if (ev.target.value.trim()) actions.addcheck($('[data-a=addcheck]')); } });
 document.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const form = ev.target;
@@ -1155,11 +1550,8 @@ document.addEventListener('submit', (ev) => {
       const f = Object.fromEntries(new FormData(form));
       if (button) button.disabled = true;
       try {
-        account = await S.signIn(f.server, f.email, f.password, button?.value === 'register', (f.invite.match(/Einladungswort:\s*(\S+)/)?.[1] || f.invite).trim()); // auch die ganze Nachricht darf eingefügt werden
-        data.settings.server = f.server;
-        saveAccount();
-        await sync();
-        redraw();
+        const next = await S.signIn(f.server, f.email, f.password, button?.value === 'register', (f.invite.match(/Einladungswort:\s*(\S+)/)?.[1] || f.invite).trim()); // auch die ganze Nachricht darf eingefügt werden
+        if (!(await signedIn(next))) return;
         if (button?.value === 'register') await makeRecovery();
       } finally { if (button) button.disabled = false; }
     }
@@ -1167,12 +1559,9 @@ document.addEventListener('submit', (ev) => {
       const f = Object.fromEntries(new FormData(form));
       if (button) button.disabled = true;
       try {
-        account = await S.recover(f.server, f.email, f.code, f.password);
-        data.settings.server = f.server;
-        saveAccount();
+        const next = await S.recover(f.server, f.email, f.code, f.password);
         closeSheet();
-        await sync();
-        redraw();
+        if (!(await signedIn(next))) return;
         toast('Neues Passwort gesetzt. Dein Code gilt weiter.');
       } finally { if (button) button.disabled = false; }
     }
@@ -1199,30 +1588,109 @@ document.addEventListener('submit', (ev) => {
 });
 
 // Zurück-Taste von Android
-window.onAndroidBack = () => { if (exitFullViewer() || closeDayPanel()) return true; if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); else if (sheetStack[sheetStack.length - 1] === alarmSheet) redraw(); plan(); if (account) sync().catch(() => {}); refreshReceived(); } });
+window.onAndroidBack = () => { if (closePop() || exitFullViewer() || closeDayPanel()) return true; if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
+document.addEventListener('visibilitychange', () => { if (linkMode) { if (!document.hidden) loadLinks().catch((e) => console.warn(e)); return; } if (!document.hidden) { if (!sheetStack.length) render(); else if (sheetStack[sheetStack.length - 1] === alarmSheet) redraw(); plan(); if (account) sync().catch(() => {}); refreshReceived(); weeklyBackup(); } });
 
 // ----- Link im Browser (ohne App und ohne Konto) -----
-const linkMode = !P.isAndroid && location.hash.startsWith('#p=');
-let linkPlans = [];
+// Der zuletzt gesehene Stand bleibt auf diesem Gerät: für „ohne Internet“ und um Änderungen zu zeigen.
+// Vom Startbildschirm kommt die Seite mit ?plan statt mit dem Link; dann gelten die gemerkten Links.
+const fromHome = location.search === '?plan';
+const linkMode = !P.isAndroid && (location.hash.startsWith('#p=') || fromHome);
+let linkPlans = []; // { code, id, plan, changes, offline }
+let linkFailed = '';
+let installPrompt = null;
+const storedLinks = () => { try { return JSON.parse(localStorage.getItem('dk-links')) || {}; } catch { return {}; } };
+function saveLinks() {
+  const all = storedLinks();
+  for (const { code, id, plan, changes } of linkPlans) all[id] = { code, plan, changes };
+  try { localStorage.setItem('dk-links', JSON.stringify(all)); } catch { /* privater Modus: dann eben ohne */ }
+}
+function showLink(link, m = C.today().slice(0, 7)) { viewing = { link, plan: link.plan, month: m, offline: link.offline }; dropNewMonth(); }
+// Angesehen: Der Punkt verschwindet, im Popup steht noch, was vorher da war
+function takeChange(plan, date) {
+  const link = viewing?.link, was = link?.plan === plan && link.changes.days[date];
+  if (!was) return null;
+  delete link.changes.days[date];
+  saveLinks();
+  renderLinkPage();
+  return was;
+}
+function dropNewMonth() {
+  const link = viewing?.link;
+  if (!link?.changes.months.includes(viewing.month)) return;
+  link.changes.months = link.changes.months.filter((m) => m !== viewing.month);
+  saveLinks();
+}
+function changesCard({ changes }) {
+  const days = Object.keys(changes.days).sort();
+  if (!days.length && !changes.months.length) return '';
+  return `<div class="card">${changes.months.map((m) => `<div class="row nowrap"><span class="grow">Neu eingetragen: <b>${esc(monthName(m))}</b></span><button class="small" data-a="linkmonth" data-v="${m}">Ansehen</button></div>`).join('')}
+    ${days.length ? `<div class="row nowrap"><b class="grow"><span class="chgdot"></span> ${days.length === 1 ? 'Ein Tag hat' : `${days.length} Tage haben`} sich geändert</b><button class="small" data-a="linkseen">Gesehen</button></div><div class="chips" style="margin-top:.4rem">${days.slice(0, 12).map((d) => `<button class="small" data-a="planday" data-v="${d}">${esc(dfmt(d))}</button>`).join('')}${days.length > 12 ? `<span class="muted">und ${days.length - 12} weitere</span>` : ''}</div>` : ''}</div>`;
+}
+const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Android|Edg/.test(navigator.userAgent));
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function homeCard() {
+  if (standalone()) return '';
+  const how = isApple ? 'Tippe im Browser auf das <b>Teilen-Symbol</b> (Quadrat mit Pfeil nach oben), dann auf <b>Zum Home-Bildschirm</b>.' : 'Öffne das <b>Menü des Browsers</b> (drei Punkte) und wähle <b>Zum Startbildschirm hinzufügen</b> oder <b>App installieren</b>.';
+  return `<div class="card"><b>Auf den Startbildschirm legen</b><div class="muted">Dann öffnest du den Plan wie eine App. Ohne Internet siehst du den letzten Stand.</div>${installPrompt ? '<button data-a="linkinstall" style="margin-top:.6rem">Hinzufügen</button>' : `<div style="margin-top:.4rem">${how}</div>`}</div>`;
+}
 function renderLinkPage() {
-  $('#top').innerHTML = '<h1>Dienstplan</h1>';
-  const open = `dienstkalender://p${location.hash}`;
-  const intro = `<div class="card">Du siehst den Plan ohne Anmeldung. Mit der kostenlosen App <b>Dienstkalender</b> hast du ihn immer dabei.<div class="row" style="margin-top:.6rem">${/Android/.test(navigator.userAgent) ? `<a class="btnlink primary" href="${esc(open)}">In der App öffnen</a>` : ''}<a class="btnlink" href="https://github.com/${REPO}/releases/latest">App herunterladen</a></div></div>`;
-  const tabs = linkPlans.length > 1 ? `<div class="chips">${linkPlans.map((p, i) => `<button class="small ${p === viewing?.plan ? 'on' : ''}" data-a="linkplan" data-v="${i}">${esc(p.owner || 'Plan')}</button>`).join('')}</div>` : '';
-  $('#view').innerHTML = viewing ? intro + tabs + `<h2>${esc(viewing.plan.owner || 'Plan')}</h2>` + planHtml(viewing.plan, viewing.month, false) : intro + '<div class="card warn">Dieser Link ist ungültig oder wurde gesperrt.</div>';
+  const link = viewing?.link, owner = viewing?.plan.owner;
+  $('#top').innerHTML = `<h1>${owner ? `Dienstplan von ${esc(owner)}` : 'Dienstplan'}</h1>`;
+  document.title = owner ? `Dienstplan von ${owner}` : 'Dienstplan';
+  const app = `<div class="card"><div class="muted">Mit der kostenlosen App Dienstkalender hast du den Plan immer dabei, auch ohne Internet. Eine Anmeldung brauchst du dafür nicht.</div><div class="row" style="margin-top:.6rem">${/Android/.test(navigator.userAgent) && location.hash ? `<a class="btnlink" href="${esc(`dienstkalender://p${location.hash}`)}">In der App öffnen</a>` : ''}<a class="btnlink" href="https://github.com/${REPO}/releases/latest">App herunterladen</a></div></div>`;
+  const tabs = linkPlans.length > 1 ? `<div class="chips">${linkPlans.map((l, i) => `<button class="small ${l === link ? 'on' : ''}" data-a="linkplan" data-v="${i}">${esc(l.plan.owner || 'Plan')}</button>`).join('')}</div>` : '';
+  $('#view').innerHTML = (link ? tabs + changesCard(link) + planHtml(viewing.plan, viewing.month, viewing.offline, link.changes.days) + homeCard() : `<div class="card warn">${linkFailed}</div>`) + (standalone() ? '' : app);
+}
+let loadingLinks = false;
+async function loadLinks() {
+  if (loadingLinks) return;
+  loadingLinks = true;
+  try {
+    const stored = storedLinks(), known = viewing?.link.id, next = [];
+    const codes = location.hash.startsWith('#p=') ? location.hash.slice(3).split('~') : Object.values(stored).map((x) => x.code);
+    let offline = false;
+    for (const c of codes) {
+      const code = S.parseCode(c);
+      if (!code) continue;
+      try {
+        const plan = await S.open((await S.api(code.server, '/share/' + code.id)).blob, code.key);
+        const old = storedLinks()[code.id]; // erst jetzt lesen: beim Laden kann schon ein Tag angesehen worden sein
+        next.push({ code: c, id: code.id, plan, offline: false, changes: old ? C.planChanges(old.plan, plan, old.changes) : { days: {}, months: [] } });
+      } catch (e) {
+        console.warn(e);
+        const old = storedLinks()[code.id];
+        if (e.status === 404) { // gesperrt: auch der gemerkte Stand verschwindet
+          const all = storedLinks();
+          delete all[code.id];
+          try { localStorage.setItem('dk-links', JSON.stringify(all)); } catch { /* siehe oben */ }
+        } else if (old) next.push({ ...old, id: code.id, offline: true });
+        else offline = true;
+      }
+    }
+    linkPlans = next;
+    linkFailed = offline ? 'Der Plan konnte nicht geladen werden. Bitte prüfe die Internetverbindung und öffne die Seite nochmal.' : codes.length ? 'Dieser Link ist ungültig oder wurde gesperrt.' : 'Hier ist noch kein Plan gemerkt. Öffne einmal den Link, den du bekommen hast.';
+    const link = next.find((l) => l.id === known) || next[0];
+    if (link) { showLink(link, viewing?.month); saveLinks(); } else viewing = null;
+    if (pop) { if (link) pop.plan = link.plan; else closePop(); }
+    renderLinkPage();
+    if (pop) drawPop();
+  } finally { loadingLinks = false; }
 }
 async function startLinkMode() {
   $('#tabs').hidden = true;
-  $('#view').innerHTML = '<div class="card">Plan wird geladen …</div>';
-  for (const c of location.hash.slice(3).split('~')) {
-    const code = S.parseCode(c);
-    if (!code) continue;
-    try { linkPlans.push(await S.open((await S.api(code.server, '/share/' + code.id)).blob, code.key)); } catch (e) { console.warn(e); }
-  }
-  viewing = linkPlans.length ? { plan: linkPlans[0], month: C.today().slice(0, 7), offline: false } : null;
-  renderLinkPage();
+  // zuerst der gemerkte Stand, dann der neue: bei schlechtem Empfang sieht man sofort etwas
+  const stored = storedLinks(), first = S.parseCode(location.hash.slice(3).split('~')[0])?.id || Object.keys(stored)[0];
+  if (stored[first]) { linkPlans = [{ ...stored[first], id: first, offline: true }]; showLink(linkPlans[0]); renderLinkPage(); } else $('#view').innerHTML = '<div class="card">Plan wird geladen …</div>';
+  // Apple merkt sich die Adresse samt Link selbst; mit Manifest ginge er dort verloren
+  document.head.insertAdjacentHTML('beforeend', isApple ? '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Dienstplan"><link rel="apple-touch-icon" href="icons/180.png">' : '<link rel="manifest" href="manifest.json">');
+  window.addEventListener('beforeinstallprompt', (ev) => { ev.preventDefault(); installPrompt = ev; if (viewing) renderLinkPage(); });
+  window.addEventListener('appinstalled', () => { installPrompt = null; if (viewing) renderLinkPage(); });
+  navigator.serviceWorker?.register('sw.js').catch((e) => console.warn(e));
+  await loadLinks();
 }
+// Ein anderer Link im selben Fenster lädt die Seite nicht von selbst neu
+window.addEventListener('hashchange', () => { if (!P.isAndroid && location.hash.startsWith('#p=')) location.reload(); });
 
 if (linkMode) startLinkMode(); else {
 render();
@@ -1236,4 +1704,5 @@ if (!localStorage.getItem('dk-setup') && !data.types.length && !data.received.le
 if (account) sync().catch((e) => console.warn(e));
 searchUpdate(); // ohne Netz einfach kein Hinweis
 refreshReceived();
+weeklyBackup();
 }

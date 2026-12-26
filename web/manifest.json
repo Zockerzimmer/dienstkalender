@@ -1,0 +1,29 @@
+{
+  "name": "Dienstplan",
+  "short_name": "Dienstplan",
+  "lang": "de",
+  "id": "/?plan",
+  "start_url": "/?plan",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#34318c",
+  "theme_color": "#34318c",
+  "icons": [
+    {
+      "src": "icons/192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/maske.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -6,4 +6,11 @@
     <string name="widget_name">Dienstplan</string>
     <string name="widget_desc">Die nächsten Tage mit Diensten und Terminen</string>
     <string name="widget_empty">Öffne die App, damit das Widget deinen Plan bekommt.</string>
+    <string name="widget_month_name">Dienstplan Monat</string>
+    <string name="widget_month_desc">Der ganze Monat in den Farben deiner Dienste</string>
+    <string name="go_scan">Plan fotografieren</string>
+    <string name="go_scan_long">Dienstplan fotografieren</string>
+    <string name="go_todo">Neues ToDo</string>
+    <string name="go_search">Suchen</string>
+    <string name="go_search_long">Im Kalender suchen</string>
 </resources>

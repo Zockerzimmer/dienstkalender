@@ -10,7 +10,12 @@ export function save(data) {
 export const setAlarms = (list) => A?.setAlarms(JSON.stringify(list));
 export const takeLink = () => A?.takeLink?.() || '';
 export const setWidget = (plan) => A?.setWidget?.(JSON.stringify(plan));
-export const pinWidget = () => !!A?.pinWidget?.();
+export const pinWidget = (month) => !!(month ? A?.pinMonthWidget?.() : A?.pinWidget?.());
+// Automatische Sicherungen am Handy
+export const canBackup = !!A?.backup;
+export const backup = (json, downloads) => A.backup(json, downloads);
+export const listBackups = () => (A?.listBackups ? JSON.parse(A.listBackups()) : []);
+export const readBackup = (name) => A.readBackup(name);
 export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
 export const openSetting = (which) => A?.openSetting(which);
 export const testAlarm = (vib, snooze) => A?.testAlarm(!!vib, snooze);
@@ -26,6 +31,8 @@ export function installUpdate(onState) {
   A.installUpdate();
   return true;
 }
+// Druckt, was gerade in #print steht (in Android auch „Als PDF speichern“)
+export const print = (name, portrait) => (!A ? window.print() : portrait ? A.printPortrait?.(name) : A.print?.(name));
 export const openUrl = (url) => (A ? A.openUrl(url) : window.open(url, '_blank'));
 
 // Googles Texterkennung: je Bild der gelesene Text; null, wenn es sie hier nicht gibt

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="scan" android:icon="@drawable/shortcut_scan" android:shortcutShortLabel="@string/go_scan" android:shortcutLongLabel="@string/go_scan_long">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="at.dienstkalender.app" android:targetClass="at.dienstkalender.app.MainActivity" android:data="dienstkalender://go/scan" />
+    </shortcut>
+    <shortcut android:shortcutId="todo" android:icon="@drawable/shortcut_todo" android:shortcutShortLabel="@string/go_todo" android:shortcutLongLabel="@string/go_todo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="at.dienstkalender.app" android:targetClass="at.dienstkalender.app.MainActivity" android:data="dienstkalender://go/todo" />
+    </shortcut>
+    <shortcut android:shortcutId="suche" android:icon="@drawable/shortcut_search" android:shortcutShortLabel="@string/go_search" android:shortcutLongLabel="@string/go_search_long">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="at.dienstkalender.app" android:targetClass="at.dienstkalender.app.MainActivity" android:data="dienstkalender://go/suche" />
+    </shortcut>
+</shortcuts>

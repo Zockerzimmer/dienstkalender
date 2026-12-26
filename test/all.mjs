@@ -514,3 +514,181 @@ test('Standard-Dienste: ohne Wecker, Vorhandenes bleibt', () => {
   d.types.push(...add);
   assert.equal(missingStarter(d).length, 0);
 });
+
+const typ = (id, short, x = {}) => ({ id, short, name: short, group: 'dienst', start: '08:00', end: '20:00', start2: '', end2: '', hours: 600, color: '#00aeef', textColor: '#000000', alarms: [], extras: [], taskTemplate: [], ...x });
+const konto = () => { const d = C.emptyData(); d.types = [typ('sh1', 'H2', { alarms: [{ id: 'a', anchor: 'fixed', time: '05:00', on: true }] }), typ('sh2', 'PN', { start: '19:45', end: '07:15', extras: ['sh3'] }), typ('sh3', 'NG', { name: 'Nachtdienstguthaben', start: '03:00', end: '05:00' })]; d.shares = [{ id: 's', name: 'Familie' }]; d.settings.scanName = 'Muster'; d.days['2027-01-05'] = { entries: [{ id: 'e', type: 'sh1', tasks: [] }], note: '', reminders: [], updated: 100 }; d.updated = 1000; return d; };
+
+test('Neues Handy: das Konto gewinnt, auch wenn schon eingerichtet wurde', () => {
+  const neu = C.emptyData();
+  neu.types = starterTypes();
+  neu.settings.scanName = 'Anders';
+  C.addEntry(neu, '2027-01-09', 'std-h2');
+  C.addEntry(neu, '2027-01-10', 'std-pn');
+  C.addEntry(neu, '2027-01-11', 'std-kd');
+  C.stampSections(neu, {}, 9999);
+  const m = C.merge(neu, konto(), { first: true });
+  assert.deepEqual(m.types.map((t) => t.id), ['sh1', 'sh2', 'sh3', 'std-kd']);
+  assert.equal(m.types[0].alarms.length, 1);
+  assert.equal(m.shares.length, 1);
+  assert.equal(m.settings.scanName, 'Muster');
+  assert.deepEqual(m.days['2027-01-10'].entries.map((e) => [e.type, e.auto]), [['sh2', undefined], ['sh3', 'sh2']]);
+  assert.equal(m.days['2027-01-05'].entries.length, 1);
+});
+
+test('Zwei Handys ändern verschiedene Teile: beides bleibt', () => {
+  const a = konto(), b = JSON.parse(JSON.stringify(a));
+  const ka = C.sectionKeys(a), kb = C.sectionKeys(b);
+  a.types[0].name = 'Neuer Name'; C.stampSections(a, ka, 2000);
+  b.settings.snooze = 20; b.days['2027-01-06'] = { entries: [], updated: 3000 }; C.stampSections(b, kb, 3000);
+  for (const m of [C.merge(a, b), C.merge(b, a)]) {
+    assert.equal(m.types[0].name, 'Neuer Name');
+    assert.equal(m.settings.snooze, 20);
+    assert.ok(m.days['2027-01-06']);
+  }
+  // ältere App ohne Zeiten je Teil: ihr letzter Stand zählt
+  const alt = { ...a, types: [], updated: 5000 };
+  assert.equal(C.merge(a, alt).types.length, 0);
+});
+
+test('Wiederherstellen und Rückgängig überstehen den Abgleich', () => {
+  const now = konto(), old = JSON.parse(JSON.stringify(now));
+  now.days['2027-01-05'] = { entries: [], updated: 5000 };
+  now.items.x = { id: 'x', kind: 'todo', title: 'neu', date: '2027-01-05', updated: 5000 };
+  const server = JSON.parse(JSON.stringify(now));
+  C.stampReplaced(now, old, 6000);
+  const m = C.merge(old, server);
+  assert.equal(m.days['2027-01-05'].entries.length, 1);
+  assert.equal(m.items.x.deleted, true);
+});
+
+test('Kurze Zeiten im Kalender', () => {
+  assert.deepEqual(C.shortTimes(typ('a', 'H2')), ['8–20']);
+  assert.deepEqual(C.shortTimes(typ('a', 'G1', { start: '07:00', end: '13:00', start2: '16:30', end2: '20:00' })), ['7–13', '16:30–20']);
+  assert.deepEqual(C.shortTimes(typ('a', 'PN', { start: '19:45', end: '07:15' })), ['19:45–7:15']);
+  for (const t of [typ('a', 'NG'), typ('a', 'U', { group: 'urlaub' }), typ('a', 'ZA', { group: 'za' }), typ('a', 'X', { start: '08:00', end: '08:00' }), typ('a', 'X', { start: undefined })]) assert.deepEqual(C.shortTimes(t), []);
+});
+
+test('Dienst tauschen: Aufgaben und Guthaben wandern mit, Termine bleiben', () => {
+  const d = konto();
+  d.types.push(typ('arzt', 'Arzt', { group: 'arzt', start: '', end: '' }));
+  C.addEntry(d, '2027-01-07', 'sh2');
+  C.addEntry(d, '2027-01-07', 'arzt');
+  const pn = d.days['2027-01-07'].entries[0];
+  pn.tasks = [{ id: 't', time: '22:00', label: 'KG' }];
+  assert.deepEqual(C.movable(d, '2027-01-07').map((e) => e.type), ['sh2']);
+  C.moveEntry(d, '2027-01-07', '2027-01-05', pn.id, 'e');
+  assert.deepEqual(d.days['2027-01-05'].entries.map((e) => e.type), ['sh2', 'sh3']);
+  assert.equal(d.days['2027-01-05'].entries[0].tasks.length, 1);
+  assert.deepEqual(d.days['2027-01-07'].entries.map((e) => e.type), ['arzt', 'sh1']);
+  // nur verschieben, der Dienst am Zieltag bleibt; Guthaben nicht doppelt
+  C.addEntry(d, '2027-01-08', 'sh2');
+  C.moveEntry(d, '2027-01-08', '2027-01-05', d.days['2027-01-08'].entries[0].id);
+  assert.deepEqual(d.days['2027-01-05'].entries.map((e) => e.type), ['sh2', 'sh3', 'sh2']);
+  assert.equal(d.days['2027-01-08'].entries.length, 0);
+});
+
+test('Stundenkonto', () => {
+  const d = konto();
+  assert.equal(C.hoursAccount(d, '2027-01'), null);
+  d.settings.hours = { from: '2027-01', carry: 120, target: 540, months: { '2027-02': 660 } };
+  d.days['2027-02-03'] = { entries: [{ id: 'f', type: 'sh1' }] };
+  assert.deepEqual(C.hoursAccount(d, '2027-01'), { target: 540, actual: 600, diff: 60, planned: true, total: 180 });
+  assert.equal(C.hoursAccount(d, '2027-02').total, 120);
+  assert.equal(C.hoursAccount(d, '2027-03').total, 120); // noch kein Plan: kein Minus
+  assert.equal(C.hoursAccount(d, '2026-12'), null);
+});
+
+test('Monats-Widget und Vollbild bekommen Kürzel und Farbe', () => {
+  const d = konto();
+  d.types.push(typ('sh5', 'U', { group: 'urlaub' }));
+  C.addEntry(d, '2027-01-07', 'sh2');
+  C.addEntry(d, '2027-01-08', 'sh1');
+  C.addEntry(d, '2027-01-08', 'sh5');
+  const w = C.widgetMonths(C.ownPlan(d, '2027-01-01', 100), '2027-01-20');
+  assert.equal(w.until, '2027-03');
+  assert.deepEqual(w.months['2027-01-05'], ['H2', '#00aeef', '#000000', 0]); // auch vergangene Tage
+  assert.equal(w.months['2027-01-07'][0], 'PN'); // Guthaben zählt nicht als zweiter Dienst
+  assert.equal(w.months['2027-01-08'][3], 1);
+  const a = C.upcomingAlarms(d, new Date(2027, 0, 4).getTime()).find((x) => x.kind === 'alarm');
+  assert.deepEqual([a.code, a.color, a.ink, a.time], ['H2', '#00aeef', '#000000', 'ab 08:00']);
+});
+
+test('Notizen zu Terminen werden nur mit Häkchen geteilt', () => {
+  const d = konto();
+  const add = (id, x) => { d.items[id] = { id, kind: 'event', title: id, detail: 'Text ' + id, date: '2027-01-06', repeat: 'none', updated: 1, ...x }; };
+  add('fam', { family: true });
+  add('privat', { private: true, family: true });
+  const cfg = { name: 'x', groups: ['dienst'], family: true };
+  const ohne = C.buildShare(d, cfg, '2027-01-04'), mit = C.buildShare(d, { ...cfg, notes: true }, '2027-01-04');
+  assert.ok(!JSON.stringify(ohne).includes('Text'));
+  assert.deepEqual(mit.items.map((i) => i.detail), ['Text fam']);
+});
+
+test('Nächster Dienst: Urlaub, Frei und Guthaben zählen nicht', () => {
+  const d = konto();
+  d.types.push(typ('u', 'U', { group: 'urlaub' }), typ('ng', 'NG', { name: 'Nachtdienstguthaben' }));
+  d.days = {};
+  C.addEntry(d, '2027-01-05', 'u');
+  C.addEntry(d, '2027-01-06', 'ng');
+  C.addEntry(d, '2027-01-09', 'sh1');
+  assert.deepEqual([C.nextDuty(d, '2027-01-04').date, C.nextDuty(d, '2027-01-04').type.short], ['2027-01-09', 'H2']);
+  assert.equal(C.nextDuty(d, '2027-01-09'), null);
+});
+
+test('Geteilter Plan: Änderungen seit dem letzten Öffnen', () => {
+  const T = [typ('a', 'H2'), typ('b', 'PN')], plan = (days, items = []) => ({ types: T, items, from: '2027-01-01', to: '2028-01-01', days: Object.fromEntries(Object.entries(days).map(([d, t]) => [d, { entries: [{ type: t }] }])) });
+  const p1 = plan({ '2027-01-05': 'a', '2027-01-08': 'a', '2027-01-09': 'a' });
+  const p2 = plan({ '2027-01-05': 'b', '2027-01-08': 'b', '2027-01-10': 'a', '2027-02-01': 'a' });
+  const c = C.planChanges(p1, p2, null, '2027-01-06');
+  assert.deepEqual(Object.keys(c.days), ['2027-01-08', '2027-01-09', '2027-01-10']); // Vergangenes zählt nicht
+  assert.equal(c.days['2027-01-08'].shifts[0].short, 'H2');
+  assert.deepEqual(c.months, ['2027-02']); // ganzer neuer Monat statt vieler Punkte
+  // nochmal geöffnet, nichts Neues: Punkte bleiben bis zum Ansehen
+  assert.deepEqual(C.planChanges(p2, p2, c, '2027-01-06'), c);
+  // zurückgeändert: kein Punkt mehr
+  assert.deepEqual(Object.keys(C.planChanges(p2, p1, c, '2027-01-06').days), []);
+  assert.deepEqual(C.planChanges(p1, p1, null, '2027-01-06'), { days: {}, months: [] });
+});
+
+test('Die Seite ohne Internet kennt alle Dateien', async () => {
+  const fs = await import('node:fs');
+  const sw = fs.readFileSync(new URL('../web/sw.js', import.meta.url), 'utf8');
+  for (const f of fs.readdirSync(new URL('../web/js/', import.meta.url))) assert.ok(sw.includes(`'${f.replace('.js', '')}'`), f);
+});
+
+test('Tag und Uhrzeit aus dem Titel lesen', () => {
+  const now = '2026-12-26', p = (s) => { const r = C.parseEntry(s, now); return r && [r.title, r.date, r.time].join('|'); }; // Samstag
+  for (const [text, want] of [
+    ['Zahnarzt 14.1. 10:30', 'Zahnarzt|2027-01-14|10:30'], ['Zahnarzt am 14. Jänner um 10 Uhr 30', 'Zahnarzt|2027-01-14|10:30'], ['Friseur Do 7.1. um 9', 'Friseur|2027-01-07|09:00'],
+    ['morgen Müll', 'Müll|2026-12-27|'], ['Übermorgen 8 Uhr Blutabnahme', 'Blutabnahme|2026-12-28|08:00'], ['Essen am Samstag', 'Essen|2027-01-02|'], ['Essen nächsten Montag 18.30 Uhr', 'Essen|2026-12-28|18:30'],
+    ['Oma 28.12.', 'Oma|2026-12-28|'], ['Oma Geburtstag 3.4.1950', 'Oma Geburtstag|1950-04-03|'], ['Urlaub 5. März 2027 buchen', 'Urlaub buchen|2027-03-05|'], ['Kontrolle 29.2.28', 'Kontrolle|2028-02-29|'],
+    ['Termin 14.1. 10 Uhr', 'Termin|2027-01-14|10:00'], ['Kurs 14.1. 10:00-12:00', 'Kurs 10:00-12:00|2027-01-14|'], ['14.1.', '14.1.|2027-01-14|'],
+    ['Zahnarzt 14.1 10:30', 'Zahnarzt|2027-01-14|10:30'], ['Zahnarzt am 14.1', 'Zahnarzt|2027-01-14|'], ['Zahnarzt Do 14.1 um 9 Uhr', 'Zahnarzt|2027-01-14|09:00'], ['Rezept bis Freitag holen', 'Rezept holen|2027-01-01|'], ['Formular bis zum 14.1. abgeben', 'Formular abgeben|2027-01-14|'],
+  ]) assert.equal(p(text), want, text);
+  for (const text of ['Urlaub vom 14.1. bis 20.1.', 'Kuchen für Samstag', 'Karten für 14.1.', 'nach Montag anrufen', 'Milch 3.5 % kaufen', 'Rezept holen', 'jeden Montag Müll', 'am Morgen Tablette', '2 Eier', 'Termin 45.13.', 'Um 10 Euro tanken', 'Mai Tai mixen', 'Sonntagskleid holen', '3 Mal gießen']) assert.equal(p(text), null, text);
+});
+
+test('Suche: antippen statt tippen, Nachtdienst in einer Zeile', () => {
+  const d = C.emptyData();
+  d.types = [{ ...typ('pn', 'PN'), name: 'Nachtdienst', extras: ['ng'] }, { ...typ('ng', 'NG'), name: 'Nachtdienstguthaben' }, typ('h', 'H2'), { ...typ('u', 'U'), group: 'urlaub' }];
+  C.addEntry(d, '2027-01-05', 'pn'); C.addEntry(d, '2027-01-06', 'h'); C.addEntry(d, '2027-01-08', 'u');
+  const r = C.searchAll(d, 'nachtdienst', '2027-01-01');
+  assert.equal(r.coming.length, 1);
+  assert.deepEqual(r.coming[0].types.map((t) => t.short), ['PN', 'NG']);
+  assert.deepEqual(C.searchAll(d, '', '2027-01-01', { type: 'h' }).coming.map((h) => h.date), ['2027-01-06']);
+  assert.deepEqual(C.searchAll(d, '', '2027-01-01', { vacation: true }).coming.map((h) => h.date), ['2027-01-08']);
+});
+
+test('Anderer Dienst: Gutschrift aus Shifter geht mit', () => {
+  const d = C.emptyData();
+  d.types = [{ ...typ('pn', 'PN'), extras: ['ng'], taskTemplate: [{ time: '22:00', label: 'DG', note: '' }] }, { ...typ('p2', 'P2'), extras: ['ng'] }, typ('ng', 'NG'), typ('h', 'H2')];
+  const day = (...types) => { d.days['2027-01-05'] = { entries: types.map((type, i) => ({ id: 'e' + i, type, tasks: [] })), note: '', reminders: [] }; return () => d.days['2027-01-05'].entries.map((e) => e.type).join('+'); };
+  let now = day('pn', 'ng'); C.replaceEntry(d, '2027-01-05', 'e0', 'h'); assert.equal(now(), 'h');
+  now = day('pn', 'ng'); C.replaceEntry(d, '2027-01-05', 'e0', 'p2'); assert.equal(now(), 'p2+ng');
+  now = day('pn', 'p2', 'ng'); C.replaceEntry(d, '2027-01-05', 'e0'); assert.equal(now(), 'p2+ng');
+  C.addEntry(d, '2027-01-06', 'pn');
+  const e = d.days['2027-01-06'].entries[0];
+  assert.equal(C.hasOwnDetails(d, e), false);
+  e.tasks.push({ id: 'x', time: '02:00', label: 'DG', note: '' });
+  assert.equal(C.hasOwnDetails(d, e), true);
+});

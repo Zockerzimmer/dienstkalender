@@ -24,7 +24,7 @@ public class Widget extends AppWidgetProvider {
     private static final String REFRESH = "at.dienstkalender.app.WIDGET";
 
     // Gerätegeschützt: auch nach einem Neustart vor dem Entsperren lesbar.
-    private static SharedPreferences prefs(Context c) {
+    static SharedPreferences prefs(Context c) {
         return c.createDeviceProtectedStorageContext().getSharedPreferences("widget", Context.MODE_PRIVATE);
     }
 
@@ -38,7 +38,8 @@ public class Widget extends AppWidgetProvider {
             AppWidgetManager m = AppWidgetManager.getInstance(c);
             int[] ids = m.getAppWidgetIds(new ComponentName(c, Widget.class));
             for (int id : ids) render(c, m, id);
-            if (ids.length > 0) atMidnight(c);
+            boolean month = MonthWidget.updateAll(c);
+            if (ids.length > 0 || month) atMidnight(c);
         } catch (Exception e) {
             android.util.Log.w("Dienstkalender", "Widget", e);
         }
@@ -154,7 +155,7 @@ public class Widget extends AppWidgetProvider {
         b.append(s);
     }
 
-    private static int color(String value, int fallback) {
+    static int color(String value, int fallback) {
         try {
             return Color.parseColor(value);
         } catch (Exception e) {

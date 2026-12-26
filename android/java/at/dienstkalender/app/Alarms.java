@@ -75,6 +75,10 @@ final class Alarms {
                 .putExtra("kind", a.optString("kind"))
                 .putExtra("title", a.optString("title"))
                 .putExtra("note", a.optString("note"))
+                .putExtra("code", a.optString("code"))
+                .putExtra("color", a.optString("color"))
+                .putExtra("ink", a.optString("ink"))
+                .putExtra("time", a.optString("time"))
                 .putExtra("vib", a.optBoolean("vib"))
                 .putExtra("snooze", a.optInt("snooze", SNOOZE_MINUTES));
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
