@@ -10,4 +10,4 @@ Schichtkalender für Android mit Weckern, ToDos, Auswertung und dem Teilen des D
 - `server/`: Cloudflare Worker mit D1. Er speichert nur verschlüsselte Daten.
 - `test/`: `node --test test/all.mjs`
 
-Neu: Wochen-Statistik, Einrichtungs-Assistent, Foto-Betrachter mit Zoom und vergrößerter Zeile, Links mit Codes (Webansicht ohne Konto), Anmeldung mit Google (Server: `GOOGLE_CLIENT_ID` als Variable, `GOOGLE_KEY_SECRET` als Secret), Plan per WhatsApp.
+Neu: Wochen-Statistik, Einrichtungs-Assistent, Foto-Betrachter mit Zoom und vergrößerter Zeile, Links mit Codes (Webansicht ohne Konto), Anmeldung mit Google (Server: `GOOGLE_CLIENT_ID` als Variable, `GOOGLE_KEY_SECRET` als Secret), Plan per WhatsApp, Dienstplan-Foto in Farbe mit Zusatzzeile, Drehen und Korrektur per Tipp, Wecker befristet ausschalten.

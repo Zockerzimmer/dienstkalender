@@ -20,6 +20,10 @@ Nicht übernommen werden: das Foto, die Symbole, die Klingeltöne und die automa
 3. **Testwecker in 1 Minute**, Handy sperren und warten. Danach dasselbe einmal nach einem Neustart des Handys mit einem echten Wecker prüfen.
 4. **Die Wecker in Shifter eingeschaltet lassen**, bis die neuen ein paar Wochen zuverlässig geklingelt haben.
 
+**Alle Wecker ausschalten** (z. B. im Urlaub): Mehr → Einstellungen → Wecker „aus“ oder „aus bis zu einem Datum“. Unter „Heute“ steht dann, dass sie aus sind. Leise Erinnerungen kommen weiterhin.
+
+**Schichten sortieren:** Beim Auswählen sind sie alphabetisch. Welche nicht zur Wohngruppe gehören, stellst du unter Mehr → Schichtarten & Wecker ein; sie stehen dann in einem eigenen Block darunter.
+
 Die App plant die Wecker 60 Tage im Voraus und erneuert das bei jedem Öffnen. Also mindestens alle paar Wochen öffnen.
 
 ## 4. Konto anlegen (Server ist eingerichtet)
@@ -44,7 +48,12 @@ Kolleginnen installieren dieselbe App und tippen den Link an (oder fügen Link o
 2. Einmal **deinen Namen** eintragen, so wie er im Plan steht (Nachname genügt, wenn er nur einmal vorkommt). Groß/Klein, Umlaute und Sonderzeichen sind egal. Ändern kannst du ihn auch unter **Mehr**.
 3. Foto aufnehmen oder wählen. Die App liest den **Monat** vom Blatt (steht er nicht drauf, wählst du ihn) und sucht deine Zeile über den Namen.
 4. Das Foto lässt sich mit zwei Fingern zoomen und verschieben, auch im **Vollbild**. Der Name ist orange, deine Zeile rot markiert. Die roten Punkte lassen sich ziehen. Findet die App nichts, tippe die vier Ecken **der eigenen Zeile** an.
-5. Darunter steht **deine Zeile vergrößert** mit Namen, Tag und dem erkannten Dienst. Unsichere Tage sind rot umrandet. Vergleiche mit dem Ausdruck, korrigiere einzelne Tage unter „Einzelne Tage ansehen“ und tippe dann **Übernehmen**.
+5. Liegt das Foto falsch herum: **Links drehen** oder **Rechts drehen**.
+6. Darunter steht **deine Zeile vergrößert** in Farbe, mit Tag und erkanntem Dienst. Unsichere Tage sind rot umrandet. Tippe auf einen Tag, um ihn zu ändern: unten erscheinen der Ausschnitt und alle Schichten. Mit ◀ ▶ geht es zum Nachbartag, mit **Nächster unsicherer Tag** zum nächsten roten.
+7. Kennt die App ein Kürzel nicht, bietet sie an, es als neue Schichtart anzulegen oder nicht zu übernehmen. Ohne Auswahl bleibt der Tag im Kalender unverändert.
+8. Mit dem Ausdruck vergleichen, dann **Übernehmen**.
+
+So liest die App die Farben: Gelb ist nur der Hintergrund für Wochenende und Feiertag. Hellgrün ohne Text ist WFrei, hellrotes PN ist Bereitschaftsdienst. Die Zeile direkt darunter zählt nur, wenn in einem Feld etwas steht.
 
 Zum Lesen nutzt die App ein eigenes Verfahren und zusätzlich Googles Texterkennung (ML Kit) direkt am Handy. Die Fotos verlassen das Handy nicht. Der Dienst zum Versenden von Nutzungsdaten an Google ist nicht eingebunden; garantieren lässt sich für die Google-Bausteine aber nichts.
 

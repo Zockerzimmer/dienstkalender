@@ -1,64 +1,113 @@
 // Liest eine Zeile des ausgedruckten Dienstplans, ganz auf dem Gerät.
-// Ablauf: vier Ecken der Zeile antippen -> gerade ziehen -> je Tag eine Zelle ->
-// mit bekannten Kürzeln vergleichen. Bestätigte Zellen werden als Muster gemerkt.
+// Ablauf: Raster der Zeile (find.js) -> je Tag ein gerade gezogenes Feld -> Farbe und Schrift
+// getrennt auswerten. Bestätigte Felder werden als Muster gemerkt.
 
-export const ROSTER_CODES = ['/', 'U', 'ZA', 'NG', 'PN', 'LN', 'BL', 'H1', 'H2', 'H3', 'GD', 'G1', 'HD', 'FBn', 'FBf', 'TS', 'AT', 'NO', 'NA', 'AP', 'ME', 'V2', 'V3', '10', 'C7', 'KD', 'A3', 'A4'];
+export const ROSTER_CODES = ['/', 'U', 'ZA', 'NG', 'PN', 'LN', 'BL', 'H1', 'H2', 'H3', 'GD', 'G1', 'HD', 'FBn', 'FBf', 'TS', 'AT', 'NO', 'NA', 'AP', 'ME', 'V2', 'V3', '10', 'C7', 'KD', 'A3', 'A4', 'RN', 'EL', 'SC', 'A'];
+export const WFREI = 'WFrei'; // hellgrünes Feld ohne Text
 const CW = 96, CH = 40;      // Zelle nach dem Geradeziehen
 const W = 24, H = 16;        // Vergleichsraster
 
-// corners: links oben, rechts oben, rechts unten, links unten (Bildkoordinaten).
-// Die Zellen behalten ihr Seitenverhältnis, sonst wären die Buchstaben verzerrt.
-export function cutCells(source, corners, count) {
-  const src = source.getContext('2d').getImageData(0, 0, source.width, source.height);
-  const [a, b, c, d] = corners;
-  const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
-  const ratio = (len(a, b) + len(d, c)) / 2 / count / ((len(a, d) + len(b, c)) / 2 || 1);
-  const width = Math.max(30, Math.min(140, Math.round(CH * ratio)));
-  const cells = [];
-  for (let n = 0; n < count; n++) {
-    const gray = new Float32Array(width * CH);
-    for (let y = 0; y < CH; y++) {
-      for (let x = 0; x < width; x++) {
-        const u = (n + (x + 0.5) / width) / count, v = (y + 0.5) / CH;
-        const px = (a.x + (b.x - a.x) * u) * (1 - v) + (d.x + (c.x - d.x) * u) * v;
-        const py = (a.y + (b.y - a.y) * u) * (1 - v) + (d.y + (c.y - d.y) * u) * v;
-        gray[y * width + x] = sample(src, px, py);
-      }
+const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+const pixels = (source) => source.getContext('2d').getImageData(0, 0, source.width, source.height);
+
+// Zieht ein Viereck [links oben, rechts oben, rechts unten, links unten] gerade; trim lässt links und rechts etwas weg
+function warp(src, [a, b, c, d], width, height, trim = 0) {
+  const out = new ImageData(width, height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const u = trim + ((x + 0.5) / width) * (1 - 2 * trim), v = (y + 0.5) / height;
+      const px = (a.x + (b.x - a.x) * u) * (1 - v) + (d.x + (c.x - d.x) * u) * v - 0.5;
+      const py = (a.y + (b.y - a.y) * u) * (1 - v) + (d.y + (c.y - d.y) * u) * v - 0.5;
+      const k = (y * width + x) * 4;
+      for (let ch = 0; ch < 3; ch++) out.data[k + ch] = sample(src, px, py, ch);
+      out.data[k + 3] = 255;
     }
-    gray.width = width;
-    cells.push(gray);
   }
-  return cells;
+  return out;
 }
 
-function sample(img, x, y) {
+// Seitenverhältnis der Felder; sonst wären die Buchstaben verzerrt
+const ratioOf = (quads) => {
+  const v = quads.map(([a, b, c, d]) => (len(a, b) + len(d, c)) / ((len(a, d) + len(b, c)) || 1)).sort((x, y) => x - y);
+  return v[Math.floor(v.length / 2)];
+};
+
+// quads: Vierecke aus dem Raster. Je Feld: gray (Vergleich), color (Farbe des Feldes), image (farbiges Bild)
+export function cutCells(source, quads) {
+  const src = pixels(source), white = paperWhite(src, quads);
+  const width = Math.max(30, Math.min(140, Math.round(CH * ratioOf(quads))));
+  return quads.map((quad) => {
+    const image = warp(src, quad, width, CH);
+    const gray = new Float32Array(width * CH), color = cellColor(image, white), d = image.data;
+    // auf weißem Grund zählt der dunkelste Farbkanal, damit rote und blaue Schrift kräftig bleibt
+    for (let i = 0; i < gray.length; i++) gray[i] = color.name === 'weiss' ? Math.min(255, ...white.map((w, c) => (d[i * 4 + c] / w) * 255)) : lum(d, i * 4);
+    gray.width = width;
+    return { gray, image, color };
+  });
+}
+
+const lum = (d, k) => 0.3 * d[k] + 0.55 * d[k + 1] + 0.15 * d[k + 2];
+
+// Papierweiß rund um die Zeile, damit gelbliches Licht die Farben nicht verschiebt
+function paperWhite(src, quads) {
+  const h = len(quads[0][0], quads[0][3]), x0 = quads[0][0].x, x1 = quads[quads.length - 1][1].x;
+  const lists = [[], [], []];
+  for (const q of quads) {
+    for (let dy = -4; dy <= 5; dy += 0.25) {
+      for (const u of [0.2, 0.5, 0.8]) {
+        const x = Math.round(q[0].x + (q[1].x - q[0].x) * u), y = Math.round(q[0].y + dy * h);
+        if (x < 0 || y < 0 || x >= src.width || y >= src.height || x < x0 || x > x1) continue;
+        const k = (y * src.width + x) * 4;
+        for (let c = 0; c < 3; c++) lists[c].push(src.data[k + c]);
+      }
+    }
+  }
+  return lists.map((l) => l.sort((a, b) => a - b)[Math.floor(l.length * 0.9)] || 255);
+}
+
+// Grundfarbe eines Feldes: weiss, gelb (Wochenende/Feiertag), gruen, rot, blau, lila oder dunkel.
+export function cellColor(image, white = [255, 255, 255]) {
+  const { width, height, data } = image, lists = [[], [], []];
+  for (let y = Math.round(height * 0.18); y < height * 0.82; y++) {
+    for (let x = Math.round(width * 0.12); x < width * 0.88; x++) for (let c = 0; c < 3; c++) lists[c].push(data[(y * width + x) * 4 + c]);
+  }
+  // Schrift bedeckt weniger als die Hälfte: der mittlere Wert ist der Grund
+  const [r, g, b] = lists.map((l, c) => Math.min(1, l.sort((p, q) => p - q)[l.length >> 1] / white[c]));
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), sat = max ? (max - min) / max : 0;
+  const hue = max === min ? 0 : (max === r ? ((g - b) / (max - min) + 6) % 6 : max === g ? (b - r) / (max - min) + 2 : (r - g) / (max - min) + 4) * 60;
+  let name = 'weiss';
+  if (sat > 0.22) name = hue < 25 || hue >= 320 ? 'rot' : hue < 72 ? 'gelb' : hue < 172 ? 'gruen' : hue < 235 ? 'blau' : 'lila';
+  else if (max < 0.5) name = 'dunkel';
+  return { name, hue: Math.round(hue), sat: Math.round(sat * 100) / 100, val: Math.round(max * 100) / 100 };
+}
+
+function sample(img, x, y, ch) {
   const x0 = Math.max(0, Math.min(img.width - 2, Math.floor(x))), y0 = Math.max(0, Math.min(img.height - 2, Math.floor(y)));
   const fx = Math.max(0, Math.min(1, x - x0)), fy = Math.max(0, Math.min(1, y - y0));
-  const lum = (i, j) => { const k = (j * img.width + i) * 4; return 0.3 * img.data[k] + 0.55 * img.data[k + 1] + 0.15 * img.data[k + 2]; };
-  return (lum(x0, y0) * (1 - fx) + lum(x0 + 1, y0) * fx) * (1 - fy) + (lum(x0, y0 + 1) * (1 - fx) + lum(x0 + 1, y0 + 1) * fx) * fy;
+  const k = (y0 * img.width + x0) * 4 + ch, down = img.width * 4, d = img.data;
+  return (d[k] * (1 - fx) + d[k + 4] * fx) * (1 - fy) + (d[k + down] * (1 - fx) + d[k + down + 4] * fx) * fy;
 }
 
 // Vergrößerte Einzelzellen mit weißem Rand für die Texterkennung; so wurde sie auch vermessen.
-export function ocrImages(source, corners, count) {
-  const src = source.getContext('2d').getImageData(0, 0, source.width, source.height);
-  const [a, b, c, d] = corners;
-  const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
-  const ratio = (len(a, b) + len(d, c)) / 2 / count / ((len(a, d) + len(b, c)) / 2 || 1);
+// Farbige Felder werden dafür zu dunkler Schrift auf hellem Grund.
+export function ocrImages(source, quads) {
+  const src = pixels(source);
   const H = 104, B = 40, TRIM = 0.036; // TRIM: die Trennstriche links und rechts
-  const width = Math.max(40, Math.min(360, Math.round(H * ratio * (1 - 2 * TRIM))));
+  const width = Math.max(40, Math.min(360, Math.round(H * ratioOf(quads) * (1 - 2 * TRIM))));
   const canvas = document.createElement('canvas');
   canvas.width = width + 2 * B; canvas.height = H + 2 * B;
   const ctx = canvas.getContext('2d');
-  return Array.from({ length: count }, (_, n) => {
-    const img = ctx.createImageData(width, H);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < width; x++) {
-        const u = (n + TRIM + ((x + 0.5) / width) * (1 - 2 * TRIM)) / count, v = (y + 0.5) / H;
-        const px = (a.x + (b.x - a.x) * u) * (1 - v) + (d.x + (c.x - d.x) * u) * v;
-        const py = (a.y + (b.y - a.y) * u) * (1 - v) + (d.y + (c.y - d.y) * u) * v;
-        const l = sample(src, px - 0.5, py - 0.5);
-        img.data.set([l, l, l, 255], (y * width + x) * 4);
-      }
+  return quads.map((quad) => {
+    const img = warp(src, quad, width, H, TRIM);
+    const gray = new Float32Array(width * H);
+    for (let i = 0; i < gray.length; i++) gray[i] = lum(img.data, i * 4);
+    const inner = gray.filter((_, i) => { const x = i % width, y = (i - x) / width; return x > width * 0.1 && x < width * 0.9 && y > H * 0.15 && y < H * 0.85; }).sort();
+    const bg = inner[Math.floor(inner.length * 0.6)], lo = inner[Math.floor(inner.length * 0.01)], hi = inner[Math.floor(inner.length * 0.99)];
+    const light = hi - bg > bg - lo, contrast = light ? hi - bg : bg - lo; // helle Schrift auf dunklem Grund
+    const flat = bg < 150 && contrast > 18;
+    for (let i = 0; i < gray.length; i++) {
+      const v = flat ? 235 - (Math.max(0, light ? gray[i] - bg : bg - gray[i]) / contrast) * 205 : gray[i];
+      img.data.set([v, v, v, 255], i * 4);
     }
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.putImageData(img, B, B);
@@ -75,10 +124,40 @@ export function combine(res, text, codes) {
   return { code: text, sure: !(res.sure && res.code !== text) };
 }
 
+// Unterschied zwischen Grund und dunkelsten Stellen in der Feldmitte, in Prozent. Leere Felder liegen unter 9, beschriebene über 12.
+export function inkContrast(gray, width = gray.width || CW, height = CH) {
+  const v = [];
+  for (let y = Math.round(height * 0.2); y < height * 0.8; y++) for (let x = Math.round(width * 0.15); x < width * 0.85; x++) v.push(gray[y * width + x]);
+  v.sort((a, b) => a - b);
+  const mid = v[v.length >> 1] || 1;
+  return (100 * (mid - v[Math.floor(v.length * 0.03)])) / mid;
+}
+const FAINT = 10.5;
+export const hasInk = (cell) => inkContrast(cell.gray) >= FAINT;
+
+// Antwort der Texterkennung auf die Schreibweise der bekannten Kürzel bringen
+export function cleanText(text, codes) {
+  const s = (text || '').replace(/\s+/g, '');
+  return codes.find((c) => c.toLowerCase() === s.toLowerCase()) || s;
+}
+
+// Passt die Zeile zum Monat? Samstage und Sonntage sind im Plan gelb. null = am Ausdruck nicht zu erkennen
+export function weekendsFit(colors, weekend) {
+  if (colors.filter((c) => c === 'gelb').length < 3) return null;
+  return colors.filter((c, i) => weekend[i] && c === 'weiss').length < 3;
+}
+
+// Auf unscharfen Fotos verschmilzt die Schrift mit den Linien; dann hilft eine strengere Grenze
+export function features(gray, width = gray.width || CW, height = CH) {
+  const found = inkOf(gray, width, height, 0.45);
+  if (found || inkContrast(gray, width, height) < FAINT) return found;
+  return inkOf(gray, width, height, 0.6) || inkOf(gray, width, height, 0.75);
+}
+
 // Schrift freistellen: dunkler (oder auf dunklem Grund heller) als der Zellhintergrund.
 // Zusammenhängende Flecken am Zellrand sind Tabellenlinien und zählen nicht.
 // Liefert ein W×H-Muster oder null für eine leere Zelle.
-export function features(gray, width = gray.width || CW, height = CH) {
+function inkOf(gray, width, height, share) {
   const sorted = [...gray].sort((p, q) => p - q);
   const bg = sorted[Math.floor(sorted.length * 0.6)];
   const light = bg < 100;                                  // heller Text auf dunklem Grund
@@ -87,7 +166,7 @@ export function features(gray, width = gray.width || CW, height = CH) {
   const mx = Math.round(width * 0.12), my = Math.round(height * 0.15);
   for (let y = my; y < height - my; y++) for (let x = mx; x < width - mx; x++) peak = Math.max(peak, strength(gray[y * width + x]));
   if (peak < 22) return null;
-  const limit = peak * 0.45;
+  const limit = peak * share;
   const seen = new Uint8Array(width * height);
   const keep = new Uint8Array(width * height);
   let x0 = width, x1 = 0, y0 = height, y1 = 0;
@@ -119,7 +198,36 @@ export function features(gray, width = gray.width || CW, height = CH) {
       bits[y * W + x] = keep[k] ? Math.max(0, Math.min(1, strength(gray[k]) / peak)) : 0;
     }
   }
-  return { bits, aspect: (x1 - x0) / (y1 - y0) };
+  return { bits, aspect: (x1 - x0) / (y1 - y0), mid: (x0 + x1) / 2 / width };
+}
+
+// Farbe und Schrift zusammen. extra: Zusatzzeile, dort zählen nur Felder mit Text.
+export function readCell(cell, list, raw, codes, extra = false) {
+  const text = cleanText(raw, codes);
+  if (extra && !hasInk(cell)) return { f: null, code: '', sure: true };
+  const f = features(cell.gray), color = cell.color.name;
+  if (color === 'gruen' && !extra) {
+    // Dunkelgrün mit blassem „U“ ist Urlaub, hellgrün ohne Text ist WFrei. Der Farbton trennt beide klar.
+    const hue = cell.color.hue;
+    if (text.length > 1 && codes.includes(text)) return { f, code: text, sure: false };
+    return { f: null, code: hue >= 115 ? 'U' : WFREI, sure: hue >= 122 || (hue <= 108 && text !== 'U') };
+  }
+  const known = text.length > 1 && codes.includes(text);
+  if (!f) {
+    // Steht etwas da, das nicht lesbar ist, muss sie es prüfen; sonst ginge ein Dienst still verloren
+    return { f, code: known ? text : '', sure: !hasInk(cell) };
+  }
+  // Die Farbe schränkt ein, was dort stehen kann
+  const allowed = color === 'rot' ? (c) => c !== '/' && c !== 'U' : (c) => c !== 'U';
+  let res = combine(classify(f, list.filter((t) => allowed(t.code))), text, codes);
+  // hellrot unterlegt ist nur PN (Bereitschaft)
+  if (color === 'rot' && !extra && !known) res = { code: 'PN', sure: true };
+  // so schmal ist sonst kein Kürzel; steht es nicht in der Mitte, fehlt ein Buchstabe (unscharfes Foto)
+  if (color !== 'rot' && !extra && !known && f.aspect < 0.75) res = { code: '/', sure: Math.abs(f.mid - 0.5) < 0.09 };
+  // Zusatzzeile: „/“ heißt nichts; Unlesbares wird zum Prüfen vorgelegt statt weggelassen
+  if (extra && res.code === '/') return { f, code: '', sure: res.sure };
+  if (extra && !res.sure && (res.score ?? 1) < 0.35) return { f, code: '', sure: false };
+  return { f, code: res.code, sure: res.sure, score: res.score };
 }
 
 // Vergleichsmuster: gezeichnete Kürzel plus früher bestätigte Zellen
@@ -168,14 +276,12 @@ export function classify(f, list) {
 
 export const compact = (f, code) => ({ code, aspect: Math.round(f.aspect * 100) / 100, bits: f.bits.map((v) => Math.round(v * 9) / 9), learned: true });
 
-export function cellImage(gray) {
+// Farbiges Bild eines Feldes
+export function cellCanvas(cell) {
   const c = document.createElement('canvas');
-  c.width = gray.width; c.height = CH;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(gray.width, CH);
-  gray.forEach((v, i) => img.data.set([v, v, v, 255], i * 4));
-  ctx.putImageData(img, 0, 0);
-  return c.toDataURL();
+  c.width = cell.image.width; c.height = cell.image.height;
+  c.getContext('2d').putImageData(cell.image, 0, 0);
+  return c;
 }
 
 // Welche Schichtart meint ein Kürzel aus dem Plan?
@@ -187,5 +293,6 @@ export function defaultType(code, types) {
     || (code === 'TS' && by((t) => t.group === 'team'))
     || (code === 'U' && by((t) => t.group === 'urlaub'))
     || (code === 'ZA' && by((t) => t.group === 'za'))
+    || (code === WFREI && by((t) => t.group === 'wunschfrei'))
     || '';
 }

@@ -19,10 +19,13 @@ export const openUrl = (url) => (A ? A.openUrl(url) : window.open(url, '_blank')
 
 // Googles Texterkennung: je Bild der gelesene Text; null, wenn es sie hier nicht gibt
 let ocrId = 0;
+const waiting = new Map(); // mehrere Anfragen können gleichzeitig laufen (Foto gedreht, während noch gelesen wird)
 const ask = (run) => new Promise((resolve) => {
   const id = ++ocrId;
-  const timer = setTimeout(() => resolve(null), 60000);
-  window.onOcr = (got, result) => { if (got === id) { clearTimeout(timer); resolve(result); } };
+  const finish = (result) => { clearTimeout(timer); waiting.delete(id); resolve(result); };
+  const timer = setTimeout(() => finish(null), 60000);
+  waiting.set(id, finish);
+  window.onOcr = (got, result) => waiting.get(got)?.(result);
   run(id);
 });
 export const recognize = (images) => (A?.recognize ? ask((id) => A.recognize(id, JSON.stringify(images))) : Promise.resolve(null));

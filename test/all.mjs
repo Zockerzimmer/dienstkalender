@@ -5,6 +5,8 @@ import * as C from '../web/js/core.js';
 import { convert, decodeDate, noteLines, cleanLine } from '../web/js/import.js';
 import * as S from '../web/js/sync.js';
 import { start } from '../server/local.mjs';
+import * as F from '../web/js/find.js';
+import { cellColor, cleanText, weekendsFit } from '../web/js/scan.js';
 
 const type = (id, texto, abre, a, b, dur, extra = {}) => ({ _id: id, texto, abreviatura: abre, horaInicio1: a, horaFinal1: b, tiempoTurno: dur, color: -16732433, colorTexto: -16777216, ...extra });
 const raw = () => ({
@@ -324,4 +326,73 @@ test('Server: Anmeldung mit Google (Token geprüft, Schlüssel vom Server, Einla
   const v3 = 'z'.repeat(43);
   await call('/google/callback', { id_token: token({ nonce: createHash('sha256').update(v3).digest('hex'), sub: 'g-999', email: 'andere@example.test' }) });
   assert.equal((await call('/google/redeem', { verifier: v3, invite: 'wort' })).status, 409);
+});
+
+const kinds = () => ({
+  ...C.emptyData(),
+  types: [['V10', 'dienst'], ['V2', 'dienst'], ['Büro', 'sonstiges', false], ['AT', 'dienst'], ['PN', 'dienst'], ['NG', 'sonstiges'], ['U', 'urlaub'], ['Arzt', 'arzt', false], ['RN', 'dienst']]
+    .map(([short, group, wg]) => ({ id: short, short, name: short, group, ...(wg === false ? { wg } : {}), start: '07:00', end: '15:00', alarms: [{ id: 'a', anchor: 'start', offset: -60, on: true, note: '' }], extras: short === 'PN' ? ['NG'] : [], taskTemplate: [] })),
+});
+
+test('Schichten alphabetisch, Wohngruppe zuerst', () => {
+  const b = C.typeBlocks(kinds());
+  assert.deepEqual(b.group.map((t) => t.short), ['AT', 'NG', 'PN', 'RN', 'U', 'V2', 'V10']);
+  assert.deepEqual(b.other.map((t) => t.short), ['Arzt', 'Büro']);
+});
+
+test('Wecker aus: nur Wecker, bis einschließlich Datum', () => {
+  const d = kinds(), now = new Date(2027, 0, 4, 12).getTime();
+  for (const day of ['2027-01-05', '2027-01-06', '2027-01-07']) C.addEntry(d, day, 'AT');
+  const days = () => C.upcomingAlarms(d, now).filter((a) => a.kind === 'alarm').map((a) => new Date(a.at).getDate());
+  assert.deepEqual(days(), [5, 6, 7]);
+  d.settings.alarmsOff = { until: '2027-01-06' };
+  assert.deepEqual(days(), [7]);
+  assert.equal(C.alarmsMuted(d, now), true);
+  assert.equal(C.alarmsMuted(d, new Date(2027, 0, 7, 1).getTime()), false);
+  d.settings.alarmsOff = { until: '' };
+  assert.deepEqual(days(), []);
+});
+
+test('Plan einlesen: Zusatzzeile, Unverändertes und Privates bleiben', () => {
+  const d = kinds(), day = '2027-01-08', shorts = (r) => r && [r.remove.map((e) => e.type), r.add];
+  assert.deepEqual(shorts(C.rosterDiff(d, day, ['AT', 'RN'])), [[], ['AT', 'RN']]);
+  C.addEntry(d, day, 'AT'); C.addEntry(d, day, 'Arzt');
+  assert.equal(C.rosterDiff(d, day, ['AT', '']), null);
+  assert.deepEqual(shorts(C.rosterDiff(d, day, ['AT', 'RN'])), [[], ['RN']]);
+  assert.deepEqual(shorts(C.rosterDiff(d, day, ['V2'])), [['AT'], ['V2']]);
+  assert.deepEqual(shorts(C.rosterDiff(d, day, [''])), [['AT'], []]);
+});
+
+test('Feldfarben auch bei gelblichem Licht', () => {
+  const fill = (rgb) => { const data = new Uint8ClampedArray(20 * 10 * 4); for (let i = 0; i < 200; i++) data.set([...rgb, 255], i * 4); return { width: 20, height: 10, data }; };
+  const white = [220, 210, 180], lit = (r, g, b) => fill([r, g, b].map((v, i) => (v * white[i]) / 255));
+  for (const [rgb, name] of [[[250, 250, 250], 'weiss'], [[240, 230, 60], 'gelb'], [[120, 190, 70], 'gruen'], [[230, 130, 130], 'rot'], [[30, 90, 160], 'blau'], [[110, 60, 170], 'lila']]) assert.equal(cellColor(lit(...rgb), white).name, name);
+});
+
+test('Raster: Zeile, Felder und Zusatzzeile an den schwarzen Linien', () => {
+  const W = 1300, H = 400, gray = new Float32Array(W * H).fill(225), slope = 0.02, x0 = 250, cw = 32, rh = 22;
+  const put = (x, y, v) => { if (x >= 0 && y >= 0 && x < W && y < H) gray[y * W + x] = v; };
+  for (let r = 0; r <= 10; r++) for (let x = 60; x <= x0 + 31 * cw; x++) for (let k = 0; k < 2; k++) put(x, Math.round(60 + r * rh + x * slope) + k, 40);
+  for (let c = 0; c <= 31; c++) for (let y = 60; y <= 60 + 10 * rh; y++) for (let k = 0; k < 2; k++) put(x0 + c * cw + k, Math.round(y + (x0 + c * cw) * slope), 40);
+  for (let y = 60; y <= 60 + 10 * rh; y++) put(60, Math.round(y + 1), 40);
+  // Name in der fünften Zeile
+  const top = 60 + 4 * rh + 100 * slope, box = { x: 70, y: top + 5, w: 110, h: 13 };
+  for (let x = 72; x < 178; x += 6) for (let y = 0; y < 11; y++) put(x, Math.round(top + 6 + y), 50);
+  const row = F.findRow(gray, W, H, box, 31);
+  assert.ok(row);
+  const { cells } = F.cellGrid(gray, W, H, row, 31);
+  assert.equal(cells.length, 31);
+  cells.forEach(([a, b, , d], i) => {
+    assert.ok(Math.abs(a.x - (x0 + i * cw)) < 4 && Math.abs(b.x - (x0 + (i + 1) * cw)) < 4, `Spalte ${i + 1}: ${a.x}`);
+    assert.ok(Math.abs(a.y - (60 + 4 * rh + a.x * slope)) < 4 && Math.abs(d.y - (60 + 5 * rh + d.x * slope)) < 4, `Höhe ${i + 1}: ${a.y} ${d.y}`);
+  });
+});
+
+test('Gelesener Text und Wochenenden', () => {
+  assert.equal(cleanText(' f Bn\n', ['FBn', 'NG']), 'FBn');
+  assert.equal(cleanText(null, ['NG']), '');
+  const weekend = Array.from({ length: 31 }, (_, i) => [1, 2].includes(i % 7)), row = (shift) => weekend.map((_, i) => (weekend[(i + shift) % 31] ? 'gelb' : 'weiss'));
+  assert.equal(weekendsFit(row(0), weekend), true);
+  assert.equal(weekendsFit(row(2), weekend), false);
+  assert.equal(weekendsFit(weekend.map(() => 'weiss'), weekend), null); // Schwarz-Weiß-Druck
 });

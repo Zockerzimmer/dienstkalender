@@ -33,6 +33,40 @@ export const emptyData = () => ({
 // Urlaub sieht überall anders aus als ein Dienst, egal welche Farbe die Schichtart hat
 export const isVacation = (t) => t?.group === 'urlaub';
 
+// Schichten zum Auswählen, alphabetisch nach Kürzel: erst die für die Wohngruppe, dann die übrigen
+export function typeBlocks(data) {
+  const sorted = [...data.types].sort((a, b) => (a.short || a.name).localeCompare(b.short || b.name, 'de', { numeric: true, sensitivity: 'base' }));
+  return { group: sorted.filter((t) => t.wg !== false), other: sorted.filter((t) => t.wg === false) };
+}
+
+// Sind die klingelnden Wecker zu diesem Zeitpunkt ausgeschaltet? alarmsOff: { until } – until leer = bis auf Weiteres
+export function alarmsMuted(data, ms = Date.now()) {
+  const off = data.settings?.alarmsOff;
+  return !!off && (!off.until || iso(new Date(ms)) <= off.until);
+}
+
+// Was ändert ein eingelesener Tag? wanted: Schichtarten aus Haupt- und Zusatzzeile.
+// Nur Einträge aus roster können aus dem Plan stammen; alles andere bleibt unangetastet.
+const ROSTER = ['dienst', 'urlaub', 'fortbildung', 'team', 'za', 'krank', 'wunschfrei'];
+const ONE_OF_GROUP = ['urlaub', 'fortbildung', 'team', 'za', 'wunschfrei']; // hier gilt jede Schichtart der Gruppe als gleich
+export function rosterDiff(data, date, wanted) {
+  const entries = getDay(data, date).entries;
+  const type = (e) => typeById(data, e.type);
+  const has = entries.filter((e) => !e.auto && ROSTER.includes(type(e)?.group) && !/nachtdienstguthaben/i.test(type(e).name));
+  const add = [], keep = new Set();
+  for (const id of [...new Set(wanted.filter(Boolean))]) {
+    const t = typeById(data, id);
+    if (!t) continue;
+    const same = entries.find((e) => !keep.has(e) && e.type === id) || has.find((e) => !keep.has(e) && ONE_OF_GROUP.includes(t.group) && type(e).group === t.group);
+    if (same) keep.add(same); else add.push(id);
+  }
+  const gone = has.filter((e) => !keep.has(e));
+  // mit einem Nachtdienst fällt auch dessen Gutschrift (NG) weg
+  const extras = gone.flatMap((e) => type(e).extras || []);
+  const remove = [...gone, ...entries.filter((e) => !gone.includes(e) && !keep.has(e) && !e.auto && extras.includes(e.type))];
+  return remove.length || add.length ? { remove, add } : null;
+}
+
 export const typeById = (data, id) => data.types.find((t) => t.id === id);
 
 export function getDay(data, date, create = false) {
@@ -247,7 +281,7 @@ export function upcomingAlarms(data, now = Date.now(), daysAhead = 60) {
     if (!r || !r.time || o.done) continue;
     out.push({ key: `i|${o.item.id}|${o.key}`, at: at(r.dayBefore ? addDays(o.date, -1) : o.date, minutes(r.time)), kind: r.alarm ? 'alarm' : 'reminder', title: o.title, note: r.note || '' });
   }
-  return out.filter((a) => a.at > now).sort((a, b) => a.at - b.at).slice(0, 300);
+  return out.filter((a) => a.at > now && !(a.kind === 'alarm' && alarmsMuted(data, a.at))).sort((a, b) => a.at - b.at).slice(0, 300);
 }
 
 function spanOverMidnight(t) {

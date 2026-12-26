@@ -3,13 +3,18 @@ import * as P from './platform.js';
 import * as S from './sync.js';
 import * as X from './scan.js';
 import * as F from './find.js';
-import { scanSheet, scanActions, scanChanges, setupScan } from './scanui.js';
+import { scanSheet, scanActions, scanChanges, setupScan, closeDayPanel } from './scanui.js';
 import { createViewer, exitFullViewer } from './viewer.js';
 import * as W from './whatsapp.js';
 import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
 
 // ---------- Zustand ----------
 let data = P.load() || C.emptyData();
+// PN ist im Plan immer der Bereitschaftsdienst: einmalig so benennen, wenn noch kein eigener Name da ist
+if (!data.settings.pnNamed && data.types.length) {
+  for (const t of data.types) if (/^pn$/i.test(t.short) && /^(pn)?$/i.test(t.name.trim())) t.name = 'Bereitschaftsdienst';
+  data.settings.pnNamed = true;
+}
 let account = JSON.parse(localStorage.getItem('dk-account') || 'null');
 let tab = 'heute';
 let month = C.today().slice(0, 7);
@@ -35,6 +40,13 @@ const typeName = (t) => (C.isVacation(t) && /^urlaub$/i.test(t.name) ? '' : esc(
 const shiftBox = (t) => (C.isVacation(t) ? '<div class="shift vac">🌴<br>Urlaub</div>'
   : `<div class="shift" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</div>`);
 const badge = (t) => C.isVacation(t) ? '<span class="badge vac">🌴 Urlaub</span>' : `<span class="badge" style="background:${color(t.color)};color:${color(t.textColor, '#000000')}">${esc(t.short)}</span>`;
+// Auswahl der Schichten in zwei Blöcken (Wohngruppe / weitere), jeweils alphabetisch
+const shiftButton = (t, act, on) => `<button data-a="${act}" data-v="${t.id}" title="${esc(t.name)}" class="${C.isVacation(t) ? 'vac ' : ''}${on ? 'on' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`;
+const shiftPalette = (act, selected, first = '') => {
+  const { group, other } = C.typeBlocks(data);
+  const block = (list, before = '') => `<div class="palette">${before}${list.map((t) => shiftButton(t, act, t.id === selected)).join('')}</div>`;
+  return (other.length ? '<div class="block-h">Wohngruppe</div>' : '') + block(group, first) + (other.length ? `<div class="block-h">Weitere Schichten</div>${block(other)}` : '');
+};
 const opts = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel) ? 'selected' : ''}>${esc(v)}</option>`).join('');
 
 // ---------- Speichern ----------
@@ -189,6 +201,7 @@ function renderToday() {
   if (changed.length) html += `<div class="card">💬 Dein Plan hat sich geändert. Noch nicht gesendet an: <b>${esc(changed.map((x) => x.recipient.name).join(', '))}</b><div class="row" style="margin-top:.6rem"><button class="primary" data-a="whatsapp">Per WhatsApp senden</button></div></div>`;
   html += data.received.map(receivedCard).join('');
   if (!data.types.length && !data.received.length) html += `<div class="card">Willkommen! Die Einrichtung führt dich Schritt für Schritt.<div class="row" style="margin-top:.6rem"><button class="primary" data-a="setup">Einrichtung starten</button></div></div>`;
+  if (C.alarmsMuted(data)) html += `<div class="card warn">🔕 <b>Wecker sind aus</b>${data.settings.alarmsOff.until ? ` bis einschließlich ${esc(dfmt(data.settings.alarmsOff.until, { weekday: 'long', day: 'numeric', month: 'long' }))}` : ''}<div class="row" style="margin-top:.6rem"><button data-a="alarmson">Wecker wieder einschalten</button></div></div>`;
   if (alarm) html += `<div class="card">⏰ Nächster Wecker: <b>${esc(new Date(alarm.at).toLocaleString('de-AT', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</b><div class="detail">${esc(alarm.title)} ${esc(alarm.note)}</div></div>`;
   // Wer nur fremde Pläne ansieht, braucht den leeren eigenen Tag nicht
   for (const [d, label] of data.types.length || !data.received.length ? [[now, 'Heute'], [C.addDays(now, 1), 'Morgen']] : []) {
@@ -242,7 +255,7 @@ function renderCalendar() {
   $('#top').innerHTML = `<div class="row nowrap"><button data-a="month" data-v="-1" aria-label="voriger Monat">‹</button><h1 data-a="thismonth">${esc(monthName(month))}</h1><button data-a="month" data-v="1" aria-label="nächster Monat">›</button></div>
     <div class="chips">${[['dienst', 'Dienste'], ['event', 'Termine'], ['todo', 'ToDos'], ['birthday', 'Geburtstage']].map(([k, l]) => `<button class="small ${filter[k] ? 'on' : ''}" data-a="filter" data-v="${k}">${l}</button>`).join('')}
     <button class="small" data-a="view">${full ? 'Aufgeräumt' : 'Mit Text'}</button><button class="small ${paint ? 'on' : ''}" data-a="paint">🖌️ Malen</button><button class="small" data-a="undo">↶ Zurück</button></div>
-    ${paint !== null ? `<div class="palette">${data.types.map((t) => `<button data-a="pick" data-v="${t.id}" class="${C.isVacation(t) ? 'vac ' : ''}${paint === t.id ? 'on' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`).join('')}</div><div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
+    ${paint !== null ? `${shiftPalette('pick', paint)}<div class="muted">${paint ? 'Tage antippen. Nochmal antippen entfernt die Schicht.' : 'Schichtart wählen.'}</div>` : ''}`;
   const dates = gridDates(month);
   const items = {};
   for (const o of C.itemsBetween(data, dates[0], dates[dates.length - 1])) {
@@ -361,7 +374,7 @@ function renderMore() {
     row('import', '📦', 'Aus Shifter übernehmen', 'Sicherungsdatei (.Shifter) wählen'),
     row('backup', '💾', 'Sicherung als Datei', 'Speichern oder wiederherstellen'),
   ]) + group('Einstellungen', [
-    row('settings', '⚙️', 'Anzeige & Name', 'Schriftgröße, Name im Dienstplan'),
+    row('settings', '⚙️', 'Einstellungen', `Wecker ${C.alarmsMuted(data) ? '<b class="warn">aus</b>' : 'an'}, Schriftgröße, Name im Dienstplan`),
     row('setup', '🧭', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
   ]);
 }
@@ -392,7 +405,11 @@ const waSheet = () => {
       <button class="primary" type="submit" style="margin-top:.5rem">Hinzufügen</button></form>`];
 };
 
-const settingsSheet = () => ['Anzeige & Name', `<div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>
+const alarmChoice = () => (!C.alarmsMuted(data) ? 'on' : data.settings.alarmsOff.until ? 'until' : 'off');
+const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="field">Wecker<select data-c="alarmsoff">${opts({ on: '⏰ an', off: '🔕 aus', until: '🔕 aus bis zu einem Datum' }, alarmChoice())}</select></label>
+    ${alarmChoice() === 'until' ? `<label class="field">Aus bis einschließlich<input type="date" data-c="alarmsuntil" min="${C.today()}" value="${esc(data.settings.alarmsOff.until)}"></label><div class="muted">Am Tag danach klingeln die Wecker von selbst wieder.</div>` : ''}
+    <div class="muted">Leise Erinnerungen kommen weiterhin.</div></div>
+  <div class="card"><label class="field">Dein Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label><div class="muted">Danach sucht der Foto-Scan deine Zeile.</div></div>
   <div class="card"><label class="field">Schriftgröße<select data-c="font">${opts({ 1: 'normal', 1.15: 'groß', 1.3: 'sehr groß' }, data.settings.fontScale)}</select></label></div>`];
 
 const widgetSheet = () => ['Widget', `<div class="card">Zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Beim eigenen Plan auch private Termine.${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : ''}</div>
@@ -465,7 +482,7 @@ function daySheet(date) {
     return [esc(dfmt(date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })), `<div data-date="${date}">
       <div class="row nowrap"><button data-a="daystep" data-v="-1">‹ Vortag</button><span class="grow"></span><button data-a="daystep" data-v="1">Folgetag ›</button></div>
       ${entries}
-      <h2>Schicht dazu</h2><div class="palette">${data.types.map((t) => `<button data-a="addentry" data-v="${t.id}" class="${C.isVacation(t) ? 'vac' : ''}" ${C.isVacation(t) ? '' : `style="background:${color(t.color)};color:${color(t.textColor, '#000000')}"`}>${C.isVacation(t) ? '🌴 ' + esc(t.name) : esc(t.short)}</button>`).join('')}</div>
+      <h2>Schicht dazu</h2>${shiftPalette('addentry')}
       <h2>Termine &amp; ToDos</h2><div class="card">${items.map((o) => itemLine(o)).join('') || '<span class="muted">Noch nichts.</span>'}<div style="margin-top:.5rem"><button class="small primary" data-a="new" data-v="${date}">+ Neu</button></div></div>
       <h2>Erinnerungen</h2><div class="card">${reminders}<button class="small" data-a="addrem">+ Erinnerung</button></div></div>`];
   };
@@ -536,7 +553,9 @@ function submitItem(form) {
 
 // ----- Schichtarten -----
 function typesSheet() {
-  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${data.types.map((t) => `<div class="card row nowrap" data-a="type" data-v="${t.id}" role="button">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : C.GROUPS[t.group])}${t.alarms.length ? ' · ' + t.alarms.length + ' Wecker' : ''}</div></span></div>`).join('')}`];
+  const { group, other } = C.typeBlocks(data);
+  const card = (t) => `<div class="card row nowrap" data-a="type" data-v="${t.id}" role="button">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : C.GROUPS[t.group])}${t.alarms.length ? ' · ' + t.alarms.length + ' Wecker' : ''}</div></span></div>`;
+  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${group.length && other.length ? '<h2>Wohngruppe</h2>' : ''}${group.map(card).join('')}${other.length ? `<h2>Weitere Schichten</h2>${other.map(card).join('')}` : ''}`];
 }
 
 function typeSheet(id) {
@@ -555,12 +574,13 @@ function typeSheet(id) {
       <label class="field">Name<input data-c="ty" data-f="name" value="${esc(t.name)}"></label>
       <div class="row nowrap"><label class="field grow">Kürzel<input data-c="ty" data-f="short" value="${esc(t.short)}"></label><label class="field">Farbe<input type="color" data-c="ty" data-f="color" value="${color(t.color)}" style="width:4rem"></label><label class="field">Schrift<input type="color" data-c="ty" data-f="textColor" value="${color(t.textColor, '#000000')}" style="width:4rem"></label></div>
     ${C.isVacation(t) ? '<div class="muted">Urlaub wird immer mit 🌴 und Streifen angezeigt, unabhängig von der Farbe.</div>' : ''}
+      <label class="check"><input type="checkbox" data-c="ty" data-f="wg" ${t.wg === false ? '' : 'checked'}>Für die Wohngruppe relevant</label><div class="muted">Relevante Schichten stehen beim Auswählen oben, die anderen in einem eigenen Block darunter.</div>
       <label class="field">Gruppe (bestimmt, wer es sehen darf)<select data-c="ty" data-f="group">${opts(C.GROUPS, t.group)}</select></label>
       <div class="row nowrap">${time('start', 'Beginn')}${time('end', 'Ende')}</div>
       <div class="row nowrap">${time('start2', '2. Teil von')}${time('end2', '2. Teil bis')}</div>
       <label class="field">Pausen (für Pausenwecker), z. B. 12:00-12:30, 18:00-18:15<input data-c="ty" data-f="breaks" value="${esc((t.breaks || []).map((b) => `${b.from}-${b.to}`).join(', '))}"></label>
       <div class="row nowrap"><label class="field grow">Unbezahlte Pause (Min.)<input type="number" min="0" data-c="ty" data-f="breakMin" value="${t.breakMin || 0}"></label><label class="field grow">Zählt als Stunden<input type="number" step="0.01" min="0" data-c="ty" data-f="hours" value="${(t.hours || 0) / 60}"></label></div>
-      <label class="field">Automatisch dazu eintragen<select data-c="ty" data-f="extras">${opts(Object.fromEntries([['', '– nichts –'], ...data.types.filter((x) => x.id !== t.id).map((x) => [x.id, x.name])]), t.extras?.[0] || '')}</select></label>
+      <label class="field">Automatisch dazu eintragen<select data-c="ty" data-f="extras">${opts(Object.fromEntries([['', '– nichts –'], ...Object.values(C.typeBlocks(data)).flat().filter((x) => x.id !== t.id).map((x) => [x.id, x.name])]), t.extras?.[0] || '')}</select></label>
       <label class="field">Vorlage Aufgaben (je Zeile: Uhrzeit Aufgabe)<textarea rows="4" data-c="ty" data-f="template">${esc((t.taskTemplate || []).map((x) => `${x.time} ${x.label}`).join('\n'))}</textarea></label>
       <h2>Wecker</h2>${alarms}<button data-a="addalarm">+ Wecker</button>
       <h2></h2><button class="danger" data-a="deltype">Schichtart löschen</button></div>`];
@@ -576,6 +596,7 @@ function editType(el) {
     else if (f === 'hours') t.hours = Math.round((Number(el.value) || 0) * 60);
     else if (f === 'extras') t.extras = el.value ? [el.value] : [];
     else if (f === 'template') t.taskTemplate = el.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const m = l.match(/^(\d{1,2}:\d{2})?\s*(.*)$/); return { time: (m[1] || '').padStart(m[1] ? 5 : 0, '0'), label: m[2] }; });
+    else if (f === 'wg') t.wg = el.checked;
     else t[f] = el.value;
     if (['start', 'end', 'start2', 'end2', 'breakMin'].includes(f)) t.hours = C.spanMinutes(t);
   });
@@ -885,6 +906,7 @@ const actions = {
   import: () => { imported = null; openSheet(importSheet); },
   starter: () => { change(() => (data.types = starterTypes())); render(); if (sheetStack.length) redraw(); },
   settings: () => openSheet(settingsSheet),
+  alarmson: () => { change(() => delete data.settings.alarmsOff); render(); toast('Die Wecker sind wieder an.'); },
   widget: () => openSheet(widgetSheet),
   setup: () => { setupStep = 0; openSheet(setupSheet); },
   setupnext: () => { setupStep++; redraw(); $('#sheet').scrollTop = 0; },
@@ -943,6 +965,11 @@ const changes = {
   soll: (el) => { data.settings.soll ||= {}; data.settings.soll[month] = el.value === '' ? undefined : Number(el.value); persist(); render(); },
   widgetplan: (el) => { localStorage.setItem('dk-widget', el.value); updateWidget(); },
   ownname: (el) => { data.settings.scanName = el.value.trim(); persist(); },
+  alarmsoff: (el) => {
+    change(() => { if (el.value === 'on') delete data.settings.alarmsOff; else data.settings.alarmsOff = { until: el.value === 'until' ? C.addDays(C.today(), 7) : '' }; });
+    redraw();
+  },
+  alarmsuntil: (el) => { if (el.value) change(() => (data.settings.alarmsOff = { until: el.value })); redraw(); },
   font: (el) => { data.settings.fontScale = Number(el.value); persist(); render(); },
   labels: (el) => change(() => (data.taskLabels = el.value.split('\n').map((l) => l.trim()).filter(Boolean))),
   alarmday: (el) => change(() => { const day = C.getDay(data, sheetDate()); const e = day.entries.find((x) => x.id === el.dataset.e); const off = new Set(e.alarmsOff); if (el.checked) off.delete(el.dataset.v); else off.add(el.dataset.v); e.alarmsOff = [...off]; day.updated = Date.now(); }),
@@ -964,7 +991,7 @@ const changes = {
   },
 };
 
-setupScan({ get data() { return data; }, mounts, createViewer, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, F, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
+setupScan({ get data() { return data; }, mounts, shiftPalette, badge, color, createViewer, change, redraw, toast, esc, dfmt, monthName, shiftMonth, C, X, P, F, done: (m) => { sheetStack = []; $('#sheet').hidden = true; tab = 'kalender'; month = m; render(); } });
 actions.scan = () => openSheet(scanSheet());
 Object.assign(actions, scanActions);
 Object.assign(changes, scanChanges);
@@ -1036,7 +1063,7 @@ document.addEventListener('submit', (ev) => {
 });
 
 // Zurück-Taste von Android
-window.onAndroidBack = () => { if (exitFullViewer()) return true; if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
+window.onAndroidBack = () => { if (exitFullViewer() || closeDayPanel()) return true; if (sheetStack.length) { closeSheet(); return true; } if (tab !== 'heute') { tab = 'heute'; render(); return true; } return false; };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!sheetStack.length) render(); plan(); if (account) sync().catch(() => {}); refreshReceived(); } });
 
 // ----- Link im Browser (ohne App und ohne Konto) -----
