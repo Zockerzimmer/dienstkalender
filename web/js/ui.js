@@ -233,7 +233,7 @@ function renderToday() {
   const alarm = C.upcomingAlarms(data, Date.now(), 14).find((a) => a.kind === 'alarm');
   let html = '';
   html += alarmWarning();
-  if (update) html += `<div class="card">Es gibt eine neue Version der App.${updateButton()}</div>`;
+  if (update) html += `<div class="card">Es gibt eine neue Version der App${esc(updateName)}.${updateButton()}</div>`;
   const changed = W.pending(data);
   if (changed.length) html += `<div class="card">💬 Dein Plan hat sich geändert. Noch nicht gesendet an: <b>${esc(changed.map((x) => x.recipient.name).join(', '))}</b><div class="row" style="margin-top:.6rem"><button class="primary" data-a="whatsapp">Per WhatsApp senden</button></div></div>`;
   html += data.received.map(receivedCard).join('');
@@ -493,7 +493,7 @@ const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="f
   ${versionCard()}`];
 
 // updateChecked: null = noch nicht geprüft, false = keine Verbindung, true = geprüft
-const versionCard = () => (!P.appVersion() ? '' : `<div class="card">App-Version <b>${P.appVersion()}</b><div class="muted">${update ? 'Es gibt eine neue Version.' : updateChecked ? '✓ Das ist die neueste Version.' : updateChecked === false ? 'Ob es eine neuere gibt, ließ sich gerade nicht prüfen.' : 'Suche nach einer neueren Version …'}</div>${update ? updateButton() : ''}</div>`);
+const versionCard = () => (!P.appVersion() ? '' : `<div class="card">App-Version <b>${esc(P.versionName())}</b><div class="muted">${update ? `Es gibt eine neue Version${esc(updateName)}.` : updateChecked ? '✓ Das ist die neueste Version.' : updateChecked === false ? 'Ob es eine neuere gibt, ließ sich gerade nicht prüfen.' : 'Suche nach einer neueren Version …'}</div>${update ? updateButton() : ''}</div>`);
 
 const widgetSheet = () => ['Widget', `<div class="card">Zeigt die nächsten Tage mit Diensten, Terminen und Geburtstagen (nie ToDos). Beim eigenen Plan auch private Termine.${data.received.length ? `<label class="field">Es zeigt<select data-c="widgetplan">${opts({ own: 'Mein Dienst', ...Object.fromEntries(data.received.map((r) => [r.code, r.cache?.owner || r.name || 'Plan'])) }, widgetPlan()?.code || 'own')}</select></label>` : ''}</div>
   <button class="primary" data-a="pinwidget">Widget hinzufügen</button>`];
@@ -700,7 +700,7 @@ function labelsSheet() {
 // ----- Server und Updates -----
 const DEFAULT_SERVER = 'https://dienstkalender.jesuheim.workers.dev';
 const REPO = 'Zockerzimmer/dienstkalender'; // "besitzer/name" auf GitHub; leer = keine Update-Prüfung
-let update = null, updateChecked = null;
+let update = null, updateChecked = null, updateName = ''; // updateName: ' (1.0.1)' oder leer
 async function checkUpdate() {
   const current = P.appVersion();
   if (!current || !REPO) return;
@@ -708,7 +708,7 @@ async function checkUpdate() {
   if (!res.ok) throw new Error('Update-Prüfung: ' + res.status);
   const latest = await res.json();
   updateChecked = true;
-  if (Number(latest.tag_name?.replace(/^v/, '')) > current) { update = latest.html_url; if (tab === 'heute' && !sheetStack.length) render(); }
+  if (Number(latest.tag_name?.replace(/^v/, '')) > current) { update = latest.html_url; const name = String(latest.name || '').match(/\d+\.\d+\.\d+/); updateName = name ? ` (${name[0]})` : ''; if (tab === 'heute' && !sheetStack.length) render(); }
 }
 
 // Stand der Installation: '' | laden | erlaubnis | installieren | fehler

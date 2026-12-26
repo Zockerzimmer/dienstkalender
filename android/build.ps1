@@ -14,7 +14,11 @@ New-Item -ItemType Directory -Force "$out\classes", "$out\dex", "$out\gen", "$ou
 
 function Invoke-Tool { param($exe) & $exe @args; if ($LASTEXITCODE -ne 0) { throw "$exe ist fehlgeschlagen" } }
 
-# Versionsnummer steigt mit jedem Bau, damit Updates installiert werden können
+# Sichtbare Version (z. B. 1.0.0) steht in version.txt: vorne große Umbauten, Mitte neue Funktionen, hinten Korrekturen.
+# Die interne Nummer steigt mit jedem Bau; daran erkennen Android und die App neue Versionen.
+# Das Release auf GitHub heißt darum "Version 1.0.0", sein Tag bleibt "v<interne Nummer>".
+$version = (Get-Content "$here\version.txt" -Raw).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version.txt: $version" }
 $code = [int]((Get-Date) - (Get-Date '2026-01-01')).TotalMinutes
 # Bibliotheken der Texterkennung (Liste mit Prüfsummen in mlkit.txt); fehlende werden geladen
 $libs = "$env:USERPROFILE\Android\dienstkalender-libs"
@@ -43,7 +47,7 @@ foreach ($line in Get-Content "$here\mlkit.txt" | Where-Object { $_ -and $_ -not
 
 Invoke-Tool "$bt\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"
 $overlays = @($libres + "$out\res.zip" | ForEach-Object { '-R'; $_ })
-Invoke-Tool "$bt\aapt2.exe" link -o "$out\base.apk" -I $android --manifest "$here\AndroidManifest.xml" --java "$out\gen" --min-sdk-version 26 --target-sdk-version 35 --version-code $code --version-name "0.1.$code" --auto-add-overlay --extra-packages (($packages | Sort-Object -Unique) -join ':') @overlays
+Invoke-Tool "$bt\aapt2.exe" link -o "$out\base.apk" -I $android --manifest "$here\AndroidManifest.xml" --java "$out\gen" --min-sdk-version 26 --target-sdk-version 35 --version-code $code --version-name $version --auto-add-overlay --extra-packages (($packages | Sort-Object -Unique) -join ':') @overlays
 $sources = @(Get-ChildItem "$here\java", "$out\gen" -Recurse -Filter *.java | ForEach-Object FullName)
 Invoke-Tool "$jdk\bin\javac.exe" -encoding UTF-8 -nowarn --release 11 -classpath (($jars + $android) -join ';') -d "$out\classes" @sources
 Invoke-Tool "$jdk\bin\jar.exe" cf "$out\app.jar" -C "$out\classes" .

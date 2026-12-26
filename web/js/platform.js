@@ -17,7 +17,8 @@ export const testAlarm = (vib, snooze) => A?.testAlarm(!!vib, snooze);
 // Weckton: Name des gewählten Tons; pickTone öffnet Androids Auswahl, done(ok) meldet das Ergebnis
 export const toneName = () => A?.toneName?.() || '';
 export function pickTone(done) { window.onTone = done; A?.pickTone(); }
-export const appVersion = () => A?.version?.() || 0;
+export const appVersion = () => A?.version?.() || 0; // interne Nummer zum Vergleichen
+export const versionName = () => A?.versionName?.() || String(appVersion()); // zum Anzeigen, z. B. 1.0.0
 // Neue Version laden und die Installation öffnen; onState(stand, wert) meldet den Fortschritt
 export function installUpdate(onState) {
   if (!A?.installUpdate) return false;

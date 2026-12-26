@@ -289,6 +289,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String versionName() throws Exception {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        }
+
+        @JavascriptInterface
         public void installUpdate() {
             Updater.start(MainActivity.this, (state, value) -> runOnUiThread(() ->
                     web.evaluateJavascript("window.onUpdate && window.onUpdate('" + state + "'," + value + ")", null)));
