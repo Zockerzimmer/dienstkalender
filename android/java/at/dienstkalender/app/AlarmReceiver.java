@@ -10,14 +10,18 @@ import android.graphics.drawable.Icon;
 import org.json.JSONObject;
 
 public class AlarmReceiver extends BroadcastReceiver {
-    static final int SNOOZE_MINUTES = 9;
 
     @Override
     public void onReceive(Context c, Intent in) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         String key = in.getStringExtra("key"), title = in.getStringExtra("title"), note = in.getStringExtra("note");
-        int id = key.hashCode();
+        int id = key.hashCode(), snooze = in.getIntExtra("snooze", Alarms.SNOOZE_MINUTES);
+        boolean vib = in.getBooleanExtra("vib", false);
 
+        if (in.getAction() != null) {
+            AlarmActivity.close(key);
+            if (vib) Alarms.stopVibration();
+        }
         if ("stop".equals(in.getAction())) {
             nm.cancel(id);
             return;
@@ -27,8 +31,8 @@ public class AlarmReceiver extends BroadcastReceiver {
             try {
                 Alarms.schedule(c, new JSONObject()
                         .put("key", key.startsWith("snooze|") ? key : "snooze|" + key)
-                        .put("at", System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L)
-                        .put("kind", "alarm").put("title", title).put("note", note));
+                        .put("at", System.currentTimeMillis() + snooze * 60_000L)
+                        .put("kind", "alarm").put("title", title).put("note", note).put("vib", vib).put("snooze", snooze));
             } catch (Exception e) {
                 android.util.Log.e("Dienstkalender", "Schlummern", e);
             }
@@ -37,7 +41,7 @@ public class AlarmReceiver extends BroadcastReceiver {
 
         Alarms.channels(c);
         boolean alarm = "alarm".equals(in.getStringExtra("kind"));
-        Notification.Builder b = new Notification.Builder(c, alarm ? Alarms.ALARM_CHANNEL : Alarms.NOTE_CHANNEL)
+        Notification.Builder b = new Notification.Builder(c, !alarm ? Alarms.NOTE_CHANNEL : vib ? Alarms.VIBRATION_CHANNEL : Alarms.ringChannel(c))
                 .setSmallIcon(R.drawable.notify)
                 .setContentTitle(title)
                 .setContentText(note)
@@ -56,16 +60,21 @@ public class AlarmReceiver extends BroadcastReceiver {
                 .setOngoing(true)
                 .setContentIntent(full)
                 .setFullScreenIntent(full, true)
+                .setDeleteIntent(send(c, in, "stop"))
                 .addAction(action(c, in, "stop", "Aus"))
-                .addAction(action(c, in, "snooze", "Schlummern"));
+                .addAction(action(c, in, "snooze", "Schlummern (" + snooze + " Min.)"));
         Notification n = b.build();
         n.flags |= Notification.FLAG_INSISTENT; // klingelt, bis man reagiert
         nm.notify(id, n);
+        if (vib) Alarms.vibrate(c);
     }
 
-    private Notification.Action action(Context c, Intent in, String name, String label) {
+    private static PendingIntent send(Context c, Intent in, String name) {
         Intent i = new Intent(c, AlarmReceiver.class).setAction(name).setData(in.getData()).putExtras(in);
-        PendingIntent p = PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Action.Builder((Icon) null, label, p).build();
+        return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static Notification.Action action(Context c, Intent in, String name, String label) {
+        return new Notification.Action.Builder((Icon) null, label, send(c, in, name)).build();
     }
 }

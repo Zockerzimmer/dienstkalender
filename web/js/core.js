@@ -210,6 +210,60 @@ export function setDone(occ, done) {
   item.updated = Date.now();
 }
 
+// ---------- Feiertage (Österreich) ----------
+
+const holidayCache = {};
+function holidaysOf(y) {
+  if (holidayCache[y]) return holidayCache[y];
+  // Ostersonntag nach Gauß/Butcher
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  const easter = `${y}-${pad(Math.floor(n / 31))}-${pad((n % 31) + 1)}`;
+  return (holidayCache[y] = {
+    [`${y}-01-01`]: 'Neujahr', [`${y}-01-06`]: 'Heilige Drei Könige', [addDays(easter, 1)]: 'Ostermontag',
+    [`${y}-05-01`]: 'Staatsfeiertag', [addDays(easter, 39)]: 'Christi Himmelfahrt', [addDays(easter, 50)]: 'Pfingstmontag',
+    [addDays(easter, 60)]: 'Fronleichnam', [`${y}-08-15`]: 'Mariä Himmelfahrt', [`${y}-10-26`]: 'Nationalfeiertag',
+    [`${y}-11-01`]: 'Allerheiligen', [`${y}-12-08`]: 'Mariä Empfängnis', [`${y}-12-25`]: 'Christtag', [`${y}-12-26`]: 'Stefanitag',
+  });
+}
+export const holiday = (date) => holidaysOf(Number(date.slice(0, 4)))[date] || '';
+
+// ---------- Freie Tage und Urlaub ----------
+
+const BUSY = ['dienst', 'fortbildung', 'team'];
+const busyEntries = (data, d) => getDay(data, d).entries.filter((e) => BUSY.includes(typeById(data, e.type)?.group));
+
+// Die nächsten freien Tage: { duties: Arbeitstage bis dahin (ab heute), from, to, next: erster Dienst danach }.
+// Leere Tage nach dem letzten eingetragenen Dienst zählen nicht: da fehlt nur der Plan.
+// Ein Tag, an dem in der Früh noch ein Nachtdienst endet, ist nicht frei.
+export function freeOutlook(data, from = today()) {
+  const last = Object.keys(data.days).filter((d) => d > from && busyEntries(data, d).length).sort().pop();
+  if (!last) return null;
+  const free = (d) => !busyEntries(data, d).length && !busyEntries(data, addDays(d, -1)).some((e) => spanOverMidnight(typeById(data, e.type)));
+  let duties = 0, d = from;
+  for (; d < last && !free(d); d = addDays(d, 1)) if (busyEntries(data, d).length) duties++;
+  if (d >= last) return null;
+  let to = d;
+  while (free(addDays(to, 1))) to = addDays(to, 1);
+  return { duties, from: d, to, next: addDays(to, 1) };
+}
+
+// Urlaubstage eines Jahres. count: 'mofr' | 'mosa' (jeweils ohne Feiertage) | 'alle' eingetragenen Tage
+export const VACATION_COUNT = { mofr: 'Montag bis Freitag, ohne Feiertage', mosa: 'Montag bis Samstag, ohne Feiertage', alle: 'jeder eingetragene Urlaubstag' };
+export function vacationDays(data, year, count = 'mofr', now = today()) {
+  let used = 0, planned = 0;
+  for (const [date, day] of Object.entries(data.days)) {
+    if (date.slice(0, 4) !== String(year) || !day.entries.some((e) => isVacation(typeById(data, e.type)))) continue;
+    const wd = parse(date).getDay();
+    if (count !== 'alle' && (wd === 0 || (wd === 6 && count === 'mofr') || holiday(date))) continue;
+    if (date <= now) used++; else planned++;
+  }
+  return { used, planned };
+}
+
 // Nächster Tag ohne Arbeitsdienst, Fortbildung oder Teamsitzung
 export function nextFreeDay(data, from = today()) {
   for (let i = 1; i <= 90; i++) {
@@ -246,7 +300,19 @@ export function alarmTimes(type, alarm, date) {
   return points.map((p) => at(base, p + (alarm.offset || 0)));
 }
 
-export function upcomingAlarms(data, now = Date.now(), daysAhead = 60) {
+export function upcomingAlarms(data, now = Date.now(), daysAhead = 90) {
+  const skipped = data.settings?.skipped || {};
+  // Android erlaubt einer App höchstens 500 (dazu kommen bis zu 45 Vorschauen und einzelne Hinweise)
+  return allAlarms(data, now, daysAhead).filter((a) => a.kind !== 'alarm' || skipped[a.key] !== a.at).slice(0, 440);
+}
+
+// Ausgelassene Wecker, die es (zu dieser Zeit) wirklich noch gibt
+export function skippedAlarms(data, now = Date.now()) {
+  const skipped = data.settings?.skipped || {};
+  return Object.keys(skipped).length ? allAlarms(data, now, 90).filter((a) => a.kind === 'alarm' && skipped[a.key] === a.at) : [];
+}
+
+function allAlarms(data, now, daysAhead) {
   const out = [];
   const start = iso(new Date(now));
   for (let i = -1; i <= daysAhead; i++) {
@@ -260,7 +326,7 @@ export function upcomingAlarms(data, now = Date.now(), daysAhead = 60) {
         alarmTimes(t, a, date).forEach((ms, n) => out.push({
           key: `s|${e.id}|${a.id}|${n}`, at: ms, kind: 'alarm',
           title: `${t.short || t.name} · ${a.anchor === 'fixed' ? 'Wecker' : ANCHORS[a.anchor]}`,
-          note: a.note || '',
+          note: a.note || '', ...(a.vib ? { vib: true } : {}),
         }));
       }
       const s = minutes(t.start);
@@ -268,7 +334,7 @@ export function upcomingAlarms(data, now = Date.now(), daysAhead = 60) {
         if (!task.alarm || !task.time) continue;
         let m = minutes(task.time);
         if (s !== null && m < s && spanOverMidnight(t)) m += 1440;
-        out.push({ key: `t|${e.id}|${task.id}`, at: at(date, m), kind: 'alarm', title: `${task.label}${task.count ? ` (${task.count}×)` : ''}`, note: task.note || '' });
+        out.push({ key: `t|${e.id}|${task.id}`, at: at(date, m), kind: 'alarm', title: `${task.label}${task.count ? ` (${task.count}×)` : ''}`, note: task.note || '', ...(task.vib ? { vib: true } : {}) });
       }
     }
     for (const r of day.reminders || []) {
@@ -279,13 +345,89 @@ export function upcomingAlarms(data, now = Date.now(), daysAhead = 60) {
   for (const o of itemsBetween(data, start, addDays(start, daysAhead + 1))) {
     const r = o.item.reminder;
     if (!r || !r.time || o.done) continue;
-    out.push({ key: `i|${o.item.id}|${o.key}`, at: at(r.dayBefore ? addDays(o.date, -1) : o.date, minutes(r.time)), kind: r.alarm ? 'alarm' : 'reminder', title: o.title, note: r.note || '' });
+    out.push({ key: `i|${o.item.id}|${o.key}`, at: at(r.dayBefore ? addDays(o.date, -1) : o.date, minutes(r.time)), kind: r.alarm ? 'alarm' : 'reminder', title: o.title, note: r.note || '', ...(r.alarm && r.vib ? { vib: true } : {}) });
   }
-  return out.filter((a) => a.at > now && !(a.kind === 'alarm' && alarmsMuted(data, a.at))).sort((a, b) => a.at - b.at).slice(0, 300);
+  return out.filter((a) => a.at > now && !(a.kind === 'alarm' && alarmsMuted(data, a.at))).sort((a, b) => a.at - b.at);
+}
+
+// Einen einzelnen Wecker auslassen: gilt nur für genau diesen Zeitpunkt. Vergangenes wird aufgeräumt.
+export function skipAlarm(data, alarm, now = Date.now()) {
+  const old = Object.entries(data.settings.skipped || {}).filter(([, ms]) => ms > now);
+  data.settings.skipped = { ...Object.fromEntries(old), [alarm.key]: alarm.at };
+}
+export function unskip(data, prefix) {
+  for (const k of Object.keys(data.settings.skipped || {})) if (k === prefix || k.startsWith(prefix + '|')) delete data.settings.skipped[k];
+}
+export const isSkipped = (data, prefix, now = Date.now()) => skippedAlarms(data, now).some((a) => a.key === prefix || a.key.startsWith(prefix + '|'));
+
+// Leise Vorschau am Vorabend, wenn am nächsten Tag etwas eingetragen ist. alarms: Ergebnis von upcomingAlarms
+export const previewTime = (data) => data.settings?.preview?.time || '19:00';
+export function previews(data, alarms, now = Date.now(), count = 45) {
+  if (data.settings?.preview?.off) return [];
+  const hm = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+  const out = [], start = iso(new Date(now));
+  for (let i = 0; i < count; i++) {
+    const eve = addDays(start, i), date = addDays(eve, 1), ms = at(eve, minutes(previewTime(data)));
+    if (ms <= now) continue;
+    const shifts = getDay(data, date).entries.filter((e) => !e.auto).map((e) => typeById(data, e.type)).filter(Boolean)
+      .map((t) => (isVacation(t) ? 'Urlaub' : t.short || t.name) + (t.start && t.start !== t.end ? ` ${t.start}–${t.end}` : ''));
+    const events = itemsBetween(data, date, date).filter((o) => o.item.kind === 'event' || o.item.kind === 'birthday')
+      .map((o) => `${o.item.kind === 'birthday' ? '🎂 ' : ''}${o.item.time ? o.item.time + ' ' : ''}${o.title}`);
+    if (!shifts.length && !events.length) continue;
+    const first = alarms.find((a) => a.kind === 'alarm' && iso(new Date(a.at)) === date);
+    const note = [first ? `Wecker um ${hm(first.at)}` : shifts.length && alarmsMuted(data, at(date, 0)) ? 'Die Wecker sind aus' : '', ...(shifts.length ? events : events.slice(1))].filter(Boolean).join(' · ');
+    out.push({ key: 'v|' + date, at: ms, kind: 'reminder', title: 'Morgen: ' + (shifts.join(' + ') || events[0]), note });
+  }
+  return out;
+}
+
+// ---------- Notizen und Listen ----------
+
+export const notes = (data) => Object.values(data.items).filter((i) => !i.deleted && i.kind === 'note').sort((a, b) => (b.updated || 0) - (a.updated || 0));
+// Abgehakte Zeilen gelten bei Serien nur für den einzelnen Termin (key); Notizen haben keinen Termin
+const tickKey = (item, key) => ((item.repeat || 'none') === 'none' ? '-' : key);
+export const ticked = (item, key) => new Set(item.ticks?.[tickKey(item, key)] || []);
+export function tick(item, key, id, on) {
+  const set = ticked(item, key);
+  if (on) set.add(id); else set.delete(id);
+  item.ticks = { ...item.ticks, [tickKey(item, key)]: [...set] };
+  item.updated = Date.now();
+}
+
+// ---------- Suche im ganzen Kalender ----------
+
+// Treffer je Tag: Dienste, Termine, ToDos, Geburtstage, Feiertage, Aufgaben und Erinnerungen; dazu Notizen ohne Datum
+export function searchAll(data, query, now = today()) {
+  const q = query.trim().toLowerCase();
+  if (!q) return { coming: [], past: [], notes: [] };
+  const has = (s) => String(s || '').replace(/<[^>]*>/g, ' ').toLowerCase().includes(q);
+  const typeHit = new Set(data.types.filter((t) => String(t.short || '').toLowerCase().startsWith(q) || (q.length > 1 && has(t.name))
+    || (q.length > 3 && 'nachtdienst'.startsWith(q) && t.group === 'dienst' && spanOverMidnight(t))).map((t) => t.id));
+  const itemHit = (o) => has(o.title) || has(o.detail) || (o.item.checks || []).some((x) => has(x.text));
+  const hits = [];
+  for (const [date, day] of Object.entries(data.days)) {
+    for (const e of day.entries) {
+      const tasks = (e.tasks || []).filter((x) => q.length > 1 && (has(x.label) || has(x.note)));
+      if (typeHit.has(e.type) || tasks.length) hits.push({ date, type: typeById(data, e.type), text: tasks.map((x) => [x.time, x.label, x.note].filter(Boolean).join(' ')).join(' · ') });
+    }
+    for (const r of day.reminders || []) if (has(r.note)) hits.push({ date, text: '🔔 ' + r.note });
+  }
+  for (const o of itemsBetween(data, '2000-01-01', addDays(now, 366))) if (itemHit(o)) hits.push({ date: o.date, occ: o });
+  for (let y = Number(now.slice(0, 4)) - 1; y <= Number(now.slice(0, 4)) + 1; y++) for (const [date, name] of Object.entries(holidaysOf(y))) if (q.length > 1 && has(name)) hits.push({ date, text: name });
+  hits.sort((a, b) => a.date.localeCompare(b.date));
+  return { coming: hits.filter((h) => h.date >= now), past: hits.filter((h) => h.date < now).reverse(), notes: notes(data).filter((i) => itemHit({ item: i, title: i.title, detail: i.detail })) };
+}
+
+// Die Wecker reichen 90 Tage und werden beim Öffnen erneuert. Wer 6 Wochen nicht öffnet, wird erinnert.
+export function openReminder(list, now = Date.now()) {
+  if (!list.some((a) => a.kind === 'alarm')) return null;
+  const d = new Date(now);
+  return { key: 'oeffnen', at: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 42, 18).getTime(), kind: 'reminder', title: 'Bitte einmal den Dienstkalender öffnen', note: 'Beim Öffnen werden deine Wecker für die nächsten 90 Tage neu gestellt.' };
 }
 
 function spanOverMidnight(t) {
-  return t.start && t.end && minutes(t.end) <= minutes(t.start);
+  // gleiche Zeit (08:00–08:00) heißt bei Einträgen aus Shifter „ohne Zeit“, nicht 24 Stunden
+  return t.start && t.end && minutes(t.end) < minutes(t.start);
 }
 
 // ---------- Auswertung ----------
@@ -295,7 +437,7 @@ export function statistics(data, from, to) {
   let total = 0, count = 0, nights = 0, weekends = 0, holidayDuty = 0;
   for (const [date, day] of Object.entries(data.days)) {
     if (date < from || date > to) continue;
-    let duty = false, holiday = false;
+    let duty = false, free = !!holiday(date);
     for (const e of day.entries) {
       const t = typeById(data, e.type);
       if (!t) continue;
@@ -303,7 +445,7 @@ export function statistics(data, from, to) {
       const row = rows.get(t.id) || { type: t, count: 0, minutes: 0 };
       row.count++; row.minutes += m; rows.set(t.id, row);
       total += m; count++;
-      if (t.group === 'feiertag') holiday = true;
+      if (t.group === 'feiertag') free = true;
       if (t.group === 'dienst' && t.start !== t.end) {
         if (spanOverMidnight(t)) nights++;
         if (m > 0) duty = true;
@@ -311,7 +453,7 @@ export function statistics(data, from, to) {
     }
     const wd = parse(date).getDay();
     if (duty && (wd === 0 || wd === 6)) weekends++;
-    if (duty && holiday) holidayDuty++;
+    if (duty && free) holidayDuty++;
   }
   return { rows: [...rows.values()].sort((a, b) => b.minutes - a.minutes || b.count - a.count), total, count, nights, weekends, holidayDuty };
 }

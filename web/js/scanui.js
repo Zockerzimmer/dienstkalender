@@ -122,6 +122,23 @@ function dayPanel() {
     <div class="fixlist">${app.shiftPalette('scanpick', c.type, `<button data-a="scanpick" data-v="" class="none ${c.type || isOpen(c) || c.ignored ? '' : 'on'}">${st.part === 'extra' ? 'nichts' : 'kein Dienst'}</button>`)}</div>
     ${next === null ? '' : `<button class="primary" data-a="scanday" data-v="${next}">Nächster unsicherer Tag: ${esc(app.dfmt(st.rows[next].date))} ›</button>`}</div>`;
 }
+// ---------- Liste der unklaren Tage unter der Zeile ----------
+const partOf = (el) => st.rows[Number(el.dataset.v)][el.dataset.p];
+function checkList() {
+  const { esc } = app;
+  // Passt die ganze Zeile nicht, hilft kein Bestätigen einzelner Tage
+  const list = st.misfit ? [] : st.rows.flatMap((r, i) => ['main', 'extra'].filter((p) => !r[p].sure).map((p) => [r, i, p]));
+  if (!list.length) return '';
+  const days = new Set(list.map((x) => x[1])).size;
+  return `<h2>${days} Tag${days > 1 ? 'e' : ''} bitte prüfen</h2>${list.map(([r, i, p]) => {
+    const c = r[p], none = c.code === '/', ref = `data-v="${i}" data-p="${p}"`, name = short(c.type);
+    const read = c.type || (c.code && !none) ? `Gelesen: ${esc(name || c.code)}` : none ? 'Gelesen: kein Dienst' : 'Nicht lesbar';
+    const yes = c.type ? `${esc(name)} stimmt` : none ? 'Kein Dienst stimmt' : '';
+    return `<div class="card checkday"><div class="row nowrap"><img src="${r.img}" alt="Ausschnitt aus dem Plan"><div class="grow"><b>${esc(app.dfmt(r.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b><div class="muted">${p === 'extra' ? 'Zusatzzeile · ' : ''}${read}</div></div></div>
+      <div class="row">${yes ? `<button class="grow" data-a="scanok" ${ref}>✓ ${yes}</button>` : ''}<button class="grow" data-a="scanfix" ${ref}>${yes ? 'Ändern' : 'Schicht wählen'}</button></div></div>`;
+  }).join('')}`;
+}
+
 // nächster unsicherer Tag nach i (von vorn weiter), sonst null
 function nextUnsure(i) {
   for (let k = 1; k <= st.rows.length; k++) { const j = (i + k) % st.rows.length; if (j !== i && unsure(st.rows[j])) return j; }
@@ -151,8 +168,8 @@ export function scanSheet() {
       const open = st.rows.filter(unsure).length, changes = st.rows.filter((r) => diffText(r));
       const missing = [...new Set(st.rows.flatMap((r) => [r.main, r.extra]).filter(isUnknown).map((c) => c.code))];
       result = `<h2>Deine Zeile, vergrößert</h2>
-        <div class="card">${st.busy ? '<div class="muted">Wird neu gelesen …</div>' : st.guess ? `<div class="warn">${st.misfit ? 'Die gelben Wochenenden passen nicht zum gewählten Monat. Bitte Monat und Zeile prüfen.' : 'Das Foto ist zu unscharf zum sicheren Lesen. Am besten nochmal fotografieren: näher heran, ruhig halten, gutes Licht.'} Übernommen wird nur, was du selbst bestätigst${st.misfit ? '' : ' oder was sicher gelesen ist'}.</div>` : open ? `<div class="warn">${open} Tag${open > 1 ? 'e' : ''} bitte prüfen (rot umrandet).</div>` : '<div class="muted">Alle Tage gelesen. Trotzdem kurz mit dem Ausdruck vergleichen.</div>'}
-          <div class="strip" data-mount="strip" style="margin:.5rem 0">${stripSvg()}</div><div class="muted">Tippe auf einen Tag, um ihn zu ändern.</div></div>
+        <div class="card">${st.busy ? '<div class="muted">Wird neu gelesen …</div>' : st.guess ? `<div class="warn">${st.empty ? 'In dieser Zeile steht fast nichts. Bitte prüfen, ob es deine ist.' : st.misfit ? 'Die gelben Wochenenden passen nicht zum gewählten Monat. Bitte Monat und Zeile prüfen.' : 'Das Foto ist zu unscharf zum sicheren Lesen. Am besten nochmal fotografieren: näher heran, ruhig halten, gutes Licht.'} Übernommen wird nur, was du selbst bestätigst${st.misfit ? '' : ' oder was sicher gelesen ist'}.</div>` : open ? `<div class="warn">${open} Tag${open > 1 ? 'e' : ''} bitte prüfen (rot umrandet).</div>` : '<div class="muted">Alle Tage gelesen. Trotzdem kurz mit dem Ausdruck vergleichen.</div>'}
+          <div class="strip" data-mount="strip" style="margin:.5rem 0">${stripSvg()}</div><div class="muted">Tippe auf einen Tag, um ihn zu ändern.</div></div>${checkList()}
         ${missing.length ? `<div class="card"><b>Noch keine Schichtart für:</b> ${missing.map(esc).join(', ')}<div class="stack" style="margin-top:.5rem">${missing.map((code) => `<div class="row">${createButton(code)}<button class="small" data-a="scanignore" data-v="${esc(code)}">nicht übernehmen</button></div>`).join('')}</div><div class="muted">Die App merkt sich deine Wahl. Ohne Auswahl wird an diesen Tagen nichts Vorhandenes entfernt.</div></div>` : ''}
         ${changes.length ? `<details class="card"><summary>${changes.length} Tag${changes.length > 1 ? 'e' : ''} im Kalender ${changes.length > 1 ? 'werden' : 'wird'} geändert</summary>${changes.map((r) => `<div class="detail">${esc(app.dfmt(r.date))}: ${esc(diffText(r))}</div>`).join('')}</details>` : ''}
         <div class="row"><button class="primary grow" data-a="scanapply">Übernehmen</button></div>${st.sel === null ? '' : '<div class="fixspace"></div>' + dayPanel()}`;
@@ -312,7 +329,9 @@ async function readRow(sheet, image, count, codes, list) {
   // Bei geschätzter Zeile oder unscharfem Foto ist nichts sicher
   const bad = sheet.rows.filter((r) => !r.main.sure).length;
   const fit = X.weekendsFit(cells.map((c) => c.color.name), sheet.rows.map((r) => [0, 6].includes(C.parse(r.date).getDay())));
-  sheet.misfit = fit === false || (fit === null && !!sheet.matches?.[sheet.match]?.rough);
+  // Steht in der Zeile fast nichts, ist es vermutlich nicht ihre
+  sheet.empty = sheet.rows.filter((r) => !r.main.code).length > count * 0.7;
+  sheet.misfit = sheet.empty || fit === false || (fit === null && !!sheet.matches?.[sheet.match]?.rough);
   sheet.guess = sheet.misfit || bad > count / 2;
   if (sheet.misfit) for (const r of sheet.rows) r.main.sure = r.extra.sure = false;
   sheet.sel = null;
@@ -371,6 +390,8 @@ export const scanActions = {
   scanstep: (el) => select(Math.max(0, Math.min(st.rows.length - 1, st.sel + Number(el.dataset.v)))),
   scanpart: (el) => select(st.sel, el.dataset.v),
   scanclose: closeDayPanel,
+  scanok: (el) => { Object.assign(partOf(el), { sure: true, chosen: true }); app.redraw(); },
+  scanfix: (el) => { st.sel = Number(el.dataset.v); st.part = el.dataset.p; app.redraw(); },
   // Schicht für den gewählten Tag; danach bleibt man bei diesem Tag
   scanpick: (el) => {
     const c = st.part === 'extra' ? st.rows[st.sel].extra : st.rows[st.sel].main;

@@ -215,6 +215,7 @@ export function readCell(cell, list, raw, codes, extra = false) {
   const known = text.length > 1 && codes.includes(text);
   if (!f) {
     // Steht etwas da, das nicht lesbar ist, muss sie es prüfen; sonst ginge ein Dienst still verloren
+    if (color === 'rot' && !extra && !known && hasInk(cell)) return { f, code: 'PN', sure: true }; // hellrot mit Schrift ist nur PN
     return { f, code: known ? text : '', sure: !hasInk(cell) };
   }
   // Die Farbe schränkt ein, was dort stehen kann

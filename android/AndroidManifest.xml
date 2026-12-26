@@ -7,9 +7,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries><package android:name="com.whatsapp" /></queries>
-    <application android:extractNativeLibs="true" android:label="Dienstkalender" android:icon="@drawable/icon" android:allowBackup="true"
+    <application android:extractNativeLibs="true" android:label="Dienstkalender" android:icon="@mipmap/icon" android:allowBackup="true"
         android:theme="@style/App" android:usesCleartextTraffic="false">
         <!-- Googles Texterkennung (ML Kit); der Versand-Dienst für Nutzungsdaten ist absichtlich nicht eingetragen -->
         <meta-data android:name="com.google.android.gms.version" android:value="@integer/google_play_services_version"/>

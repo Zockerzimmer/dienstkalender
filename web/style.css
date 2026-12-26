@@ -101,3 +101,11 @@ table { width:100%; border-collapse:collapse; } td, th { padding:.4rem .2rem; bo
 .fixhead img { height:3.4rem; border:1px solid var(--line); border-radius:.3rem; }
 .fixspace { height:60vh; }
 body:has(.fixday) #toast { bottom:auto; top:.7rem; z-index:30; }
+fieldset { border:0; min-width:0; }
+.checkrow { padding:.2rem 0; }
+.checkrow:has(input:checked) > span, .checkrow:has(input:checked) > input.grow { text-decoration:line-through; color:var(--muted); }
+.line.hol { color:var(--danger); font-weight:600; }
+.card.alert { border:2px solid var(--danger); }
+.rare summary { font-weight:700; color:var(--muted); padding:1rem .25rem .5rem; cursor:pointer; }
+.checkday img { height:3rem; border:1px solid var(--line); border-radius:.3rem; }
+.checkday .row + .row { margin-top:.5rem; }

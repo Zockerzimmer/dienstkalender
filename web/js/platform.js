@@ -13,8 +13,18 @@ export const setWidget = (plan) => A?.setWidget?.(JSON.stringify(plan));
 export const pinWidget = () => !!A?.pinWidget?.();
 export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
 export const openSetting = (which) => A?.openSetting(which);
-export const testAlarm = () => A?.testAlarm();
+export const testAlarm = (vib, snooze) => A?.testAlarm(!!vib, snooze);
+// Weckton: Name des gewählten Tons; pickTone öffnet Androids Auswahl, done(ok) meldet das Ergebnis
+export const toneName = () => A?.toneName?.() || '';
+export function pickTone(done) { window.onTone = done; A?.pickTone(); }
 export const appVersion = () => A?.version?.() || 0;
+// Neue Version laden und die Installation öffnen; onState(stand, wert) meldet den Fortschritt
+export function installUpdate(onState) {
+  if (!A?.installUpdate) return false;
+  window.onUpdate = onState;
+  A.installUpdate();
+  return true;
+}
 export const openUrl = (url) => (A ? A.openUrl(url) : window.open(url, '_blank'));
 
 // Googles Texterkennung: je Bild der gelesene Text; null, wenn es sie hier nicht gibt

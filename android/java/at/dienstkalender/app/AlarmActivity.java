@@ -11,6 +11,20 @@ import android.widget.TextView;
 
 /** Vollbild beim Klingeln, mit der Notiz zum Wecker. */
 public class AlarmActivity extends Activity {
+    private static AlarmActivity open;
+    private String key;
+
+    /** Aus oder Schlummern in der Mitteilung schließt auch das Vollbild. */
+    static void close(String key) {
+        if (open != null && key.equals(open.key)) open.finishAndRemoveTask();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (open == this) open = null;
+        super.onDestroy();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -25,6 +39,8 @@ public class AlarmActivity extends Activity {
     }
 
     private void show(Intent in) {
+        open = this;
+        key = in.getStringExtra("key");
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -34,7 +50,7 @@ public class AlarmActivity extends Activity {
         box.addView(text(in.getStringExtra("title"), 24));
         box.addView(text(in.getStringExtra("note"), 20));
         box.addView(button("Aus", "stop", in, pad));
-        box.addView(button("Schlummern (" + AlarmReceiver.SNOOZE_MINUTES + " Min.)", "snooze", in, pad));
+        box.addView(button("Schlummern (" + in.getIntExtra("snooze", Alarms.SNOOZE_MINUTES) + " Min.)", "snooze", in, pad));
         setContentView(box);
     }
 

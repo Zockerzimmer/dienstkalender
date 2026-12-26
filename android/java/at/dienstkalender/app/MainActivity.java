@@ -38,7 +38,7 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
-    private static final int PICK_BACKUP = 1, SAVE_FILE = 2, CHOOSE_FILE = 3;
+    private static final int PICK_BACKUP = 1, SAVE_FILE = 2, CHOOSE_FILE = 3, PICK_TONE = 4;
 
     private WebView web;
     private String backupQueries, pendingContent;
@@ -164,6 +164,10 @@ public class MainActivity extends Activity {
             photo = null;
             fileCallback.onReceiveValue(uri == null ? null : new Uri[]{uri});
             fileCallback = null;
+        } else if (request == PICK_TONE) {
+            if (result != RESULT_OK || data == null) return;
+            boolean ok = Alarms.setTone(this, data.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI));
+            web.evaluateJavascript("window.onTone && window.onTone(" + ok + ")", null);
         } else if (request == PICK_BACKUP) {
             if (uri == null) backup(null, "Keine Datei gewählt.");
             else {
@@ -285,6 +289,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void installUpdate() {
+            Updater.start(MainActivity.this, (state, value) -> runOnUiThread(() ->
+                    web.evaluateJavascript("window.onUpdate && window.onUpdate('" + state + "'," + value + ")", null)));
+        }
+
+        @JavascriptInterface
         public void openUrl(String url) {
             // nur GitHub (Download) und die Google-Anmeldung im Browser öffnen
             if (url.startsWith("https://github.com/") || url.startsWith("https://accounts.google.com/o/oauth2/")) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -315,16 +325,46 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void testAlarm() throws Exception {
-            Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("kind", "alarm")
+        public void pickTone() {
+            Uri standard = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM);
+            String tone = Alarms.tone(MainActivity.this);
+            startActivityForResult(new Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_ALARM)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "Weckton")
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, standard)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, tone.isEmpty() ? standard : Uri.parse(tone)), PICK_TONE);
+        }
+
+        @JavascriptInterface
+        public String toneName() {
+            String tone = Alarms.tone(MainActivity.this);
+            if (tone.isEmpty()) return "Standardton des Handys";
+            try {
+                return android.media.RingtoneManager.getRingtone(MainActivity.this, Uri.parse(tone)).getTitle(MainActivity.this);
+            } catch (Exception e) {
+                return "Eigener Ton";
+            }
+        }
+
+        @JavascriptInterface
+        public void testAlarm(boolean vib, int snooze) throws Exception {
+            Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("kind", "alarm").put("vib", vib).put("snooze", snooze)
                     .put("at", System.currentTimeMillis() + 60_000).put("title", "Testwecker").put("note", "So sieht die Notiz zum Wecker aus."));
+        }
+
+        private boolean open(NotificationManager nm, String channel) {
+            android.app.NotificationChannel ch = nm.getNotificationChannel(channel);
+            return ch != null && ch.getImportance() != NotificationManager.IMPORTANCE_NONE;
         }
 
         @JavascriptInterface
         public String alarmStatus() throws Exception {
             NotificationManager nm = getSystemService(NotificationManager.class);
             return new JSONObject()
-                    .put("notifications", nm.areNotificationsEnabled())
+                    .put("notifications", nm.areNotificationsEnabled()
+                            && open(nm, Alarms.alarmChannel(MainActivity.this)) && open(nm, Alarms.VIBRATION_CHANNEL))
                     .put("exact", Build.VERSION.SDK_INT < 31 || getSystemService(AlarmManager.class).canScheduleExactAlarms())
                     .put("fullScreen", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent())
                     .put("battery", getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))

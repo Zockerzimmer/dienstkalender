@@ -396,3 +396,103 @@ test('Gelesener Text und Wochenenden', () => {
   assert.equal(weekendsFit(row(2), weekend), false);
   assert.equal(weekendsFit(weekend.map(() => 'weiss'), weekend), null); // Schwarz-Weiß-Druck
 });
+
+test('Wecker reichen 90 Tage, nach 6 Wochen kommt eine Erinnerung', () => {
+  const d = kinds(), now = new Date(2027, 0, 4, 12).getTime();
+  assert.equal(C.openReminder(C.upcomingAlarms(d, now), now), null);
+  C.addEntry(d, C.addDays('2027-01-04', 89), 'AT');
+  C.addEntry(d, C.addDays('2027-01-04', 95), 'AT');
+  const list = C.upcomingAlarms(d, now);
+  assert.equal(list.length, 1);
+  assert.equal(new Date(C.openReminder(list, now).at).toDateString(), new Date(2027, 1, 15).toDateString());
+});
+
+const plan2 = () => {
+  const d = C.emptyData();
+  const t = (id, group, start = '', end = '', alarms = []) => ({ id, short: id, name: id, group, start, end, hours: 0, alarms, extras: [], taskTemplate: [] });
+  d.types = [t('H2', 'dienst', '07:00', '15:00', [{ id: 'w', anchor: 'start', offset: -105, on: true, vib: true, note: '' }]), t('ND', 'dienst', '20:00', '07:00'), t('U', 'urlaub'), t('frei', 'frei')];
+  d.types[1].name = 'Dienst nachts';
+  return d;
+};
+
+test('Feiertage in Österreich', () => {
+  const of = (y) => { const out = []; for (let d = `${y}-01-01`; d <= `${y}-12-31`; d = C.addDays(d, 1)) if (C.holiday(d)) out.push(d.slice(5)); return out.join(' '); };
+  assert.equal(of(2027), '01-01 01-06 03-29 05-01 05-06 05-17 05-27 08-15 10-26 11-01 12-08 12-25 12-26');
+  assert.equal(C.holiday('2026-04-06'), 'Ostermontag');
+  const d = plan2();
+  C.addEntry(d, '2027-01-06', 'H2');
+  d.types[0].hours = 480;
+  assert.equal(C.statistics(d, '2027-01-01', '2027-01-31').holidayDuty, 1);
+});
+
+test('Nächste freie Tage: Nachtdienst-Ende zählt nicht, Ende des Plans auch nicht', () => {
+  const d = plan2();
+  assert.equal(C.freeOutlook(d, '2027-01-04'), null);
+  for (const [date, t] of [['2027-01-04', 'H2'], ['2027-01-05', 'ND'], ['2027-01-09', 'H2']]) C.addEntry(d, date, t);
+  assert.deepEqual(C.freeOutlook(d, '2027-01-04'), { duties: 2, from: '2027-01-07', to: '2027-01-08', next: '2027-01-09' });
+  assert.equal(C.freeOutlook(d, '2027-01-07').duties, 0);
+  assert.equal(C.freeOutlook(d, '2027-01-09'), null);
+  // 08:00–08:00 aus Shifter ist kein Nachtdienst
+  Object.assign(d.types[0], { start: '08:00', end: '08:00', name: 'Team' });
+  C.addEntry(d, '2027-01-20', 'H2');
+  assert.equal(C.freeOutlook(d, '2027-01-09').from, '2027-01-10');
+  assert.equal(C.searchAll(d, 'nachtdienst', '2027-01-01').coming.length, 1);
+});
+
+test('Resturlaub: Wochenende und Feiertag je nach Einstellung', () => {
+  const d = plan2();
+  for (let i = 4; i <= 10; i++) C.addEntry(d, `2027-01-${C.pad(i)}`, 'U'); // Mo–So, Mi ist Feiertag
+  assert.deepEqual(C.vacationDays(d, 2027, 'mofr', '2027-01-05'), { used: 2, planned: 2 });
+  assert.deepEqual(C.vacationDays(d, 2027, 'mosa', '2027-01-05'), { used: 2, planned: 3 });
+  assert.deepEqual(C.vacationDays(d, 2027, 'alle', '2027-01-05'), { used: 2, planned: 5 });
+  assert.deepEqual(C.vacationDays(d, 2026), { used: 0, planned: 0 });
+});
+
+test('Wecker: nur Vibration, einmal auslassen, Vorschau am Vorabend', () => {
+  const d = plan2(), now = new Date(2027, 0, 4, 12).getTime();
+  C.addEntry(d, '2027-01-05', 'H2'); C.addEntry(d, '2027-01-07', 'H2');
+  d.items.a = { id: 'a', kind: 'event', title: 'Zahnarzt', detail: '', date: '2027-01-05', time: '16:00', repeat: 'none' };
+  d.items.t = { id: 't', kind: 'todo', title: 'Privat', detail: '', date: '2027-01-06', time: '', repeat: 'none' };
+  let list = C.upcomingAlarms(d, now);
+  assert.equal(list[0].vib, true);
+  let pre = C.previews(d, list, now);
+  assert.deepEqual(pre.map((p) => [p.title, p.note, new Date(p.at).getHours()]), [['Morgen: H2 07:00–15:00', 'Wecker um 05:15 · 16:00 Zahnarzt', 19], ['Morgen: H2 07:00–15:00', 'Wecker um 05:15', 19]]);
+  C.skipAlarm(d, list[0], now);
+  assert.equal(C.isSkipped(d, list[0].key.replace(/\|0$/, ''), now), true);
+  assert.equal(C.upcomingAlarms(d, now).length, list.length - 1);
+  assert.equal(C.previews(d, C.upcomingAlarms(d, now), now)[0].note, '16:00 Zahnarzt');
+  d.types[0].alarms[0].offset = -60; // Zeit geändert: das Auslassen gilt nicht mehr
+  assert.equal(C.skippedAlarms(d, now).length, 0);
+  d.types[0].alarms[0].offset = -105;
+  assert.equal(C.skippedAlarms(d, now).length, 1);
+  C.unskip(d, list[0].key);
+  assert.equal(C.upcomingAlarms(d, now).length, list.length);
+  d.settings.preview = { off: true };
+  assert.equal(C.previews(d, list, now).length, 0);
+});
+
+test('Notizen ohne Datum, Abhaklisten je Termin, nichts davon wird geteilt', () => {
+  const d = plan2();
+  d.items.n = { id: 'n', kind: 'note', title: 'Einkauf', detail: '', date: '', repeat: 'none', private: true, checks: [{ id: '1', text: 'Milch' }] };
+  d.items.s = { id: 's', kind: 'todo', title: 'Putzen', detail: '', date: '2027-01-04', repeat: 'weekly', checks: [{ id: '1', text: 'Bad' }] };
+  C.tick(d.items.n, '', '1', true); C.tick(d.items.s, '2027-01-04', '1', true);
+  assert.equal(C.ticked(d.items.n, '').has('1'), true);
+  assert.equal(C.ticked(d.items.s, '2027-01-11').has('1'), false);
+  assert.equal(C.notes(d).length, 1);
+  assert.equal(C.itemsBetween(d, '2000-01-01', '2030-01-01').some((o) => o.item.kind === 'note'), false);
+  assert.equal(C.overdueTodos(d, '2027-01-05').length, 1);
+  const share = JSON.stringify(C.buildShare(d, { name: 'x', groups: ['dienst'], workEvents: true, birthdays: true, family: true }, '2027-01-04'));
+  assert.equal(/Einkauf|Milch|Putzen|Bad/.test(share), false);
+});
+
+test('Suche im ganzen Kalender', () => {
+  const d = plan2();
+  C.addEntry(d, '2027-01-02', 'ND'); C.addEntry(d, '2027-01-05', 'ND'); C.addEntry(d, '2027-01-06', 'H2');
+  d.items.n = { id: 'n', kind: 'note', title: 'Einkauf', detail: '', date: '', repeat: 'none', checks: [{ id: '1', text: 'Milch' }] };
+  const r = C.searchAll(d, 'Nachtdienst', '2027-01-04');
+  assert.deepEqual([r.coming.map((h) => h.date), r.past.map((h) => h.date)], [['2027-01-05'], ['2027-01-02']]);
+  assert.equal(C.searchAll(d, 'h2', '2027-01-04').coming.length, 1);
+  assert.equal(C.searchAll(d, 'milch', '2027-01-04').notes.length, 1);
+  assert.equal(C.searchAll(d, 'ostermontag', '2027-01-04').coming[0].date, '2027-03-29');
+  assert.equal(C.searchAll(d, ' ', '2027-01-04').coming.length, 0);
+});
