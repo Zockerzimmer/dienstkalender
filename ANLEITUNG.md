@@ -32,6 +32,10 @@ Die App stellt die Wecker **90 Tage im Voraus**, soweit Schichten eingetragen si
 
 **Weckton und Schlummern:** Mehr → Einstellungen. Schlummern dauert 10 Minuten, wenn du nichts änderst. Soll ein bestimmter Wecker **nur vibrieren**: Mehr → Schichtarten & Wecker → Schicht → beim Wecker „nur Vibration“. Das geht auch bei Aufgaben im Nachtdienst und bei Erinnerungen. Unter „Wecker einrichten“ gibt es dafür einen eigenen Test.
 
+**Langsam lauter:** Der Weckton beginnt leise und ist nach 45 Sekunden voll da. Nach einer Minute kommt die Vibration dazu. Wer es lieber gleich laut hat: Mehr → Einstellungen → „Wecker werden langsam lauter“ ausschalten.
+
+**Eigene Wecker ohne Dienst:** **+ Neu → Wecker** oder **Mehr → Eigene Wecker**. Es gibt drei Arten: an bestimmten Wochentagen, nur an freien Tagen oder einmal. „Nur an freien Tagen“ klingelt, sobald für den Monat ein Plan eingetragen ist, und bleibt nach einem Nachtdienst still. Diese Wecker sind 45 Tage im Voraus gestellt.
+
 **Einmal auslassen:** Auf „Heute“ beim nächsten Wecker **Diesmal auslassen**. Mit **Doch wecken** nimmst du das zurück.
 
 **Vorschau am Vorabend:** Um 19 Uhr kommt eine leise Mitteilung, was morgen ansteht und wann der Wecker klingelt. Uhrzeit ändern oder ausschalten: Mehr → Einstellungen.
@@ -56,6 +60,8 @@ In der App unter **Mehr → Konto & Teilen** anmelden, entweder mit **Google** (
 **Link wie eine App:** Unten auf der Seite steht, wie man den Plan auf den Startbildschirm legt (Android und iPhone). Ohne Internet zeigt er den letzten Stand. Dafür merkt sich der Browser den Plan auf diesem Gerät; auf fremden Geräten den Link deshalb besser nicht öffnen. Sperrst du einen Code, verschwindet der gemerkte Plan beim nächsten Öffnen mit Internet.
 
 Kolleginnen installieren dieselbe App und tippen den Link an (oder fügen Link oder Code unter **Mehr → Pläne von anderen** ein). Sie brauchen dafür kein Konto. Der erhaltene Plan steht dann gleich auf der Startseite mit „Heute“ und „Morgen“.
+
+**Nachricht bei Planänderung:** Wer einen Plan erhalten hat, wird in der App einmal gefragt, ob das Handy Änderungen melden soll. Bei Ja kommt eine leise Mitteilung mit den geänderten Tagen, meist innerhalb einiger Stunden. Ohne Antwort bleibt es aus. Ändern: den Plan öffnen, ganz unten **Bei Änderungen benachrichtigen**. Das gilt nur für dieses Handy.
 
 **Einzelne Termine für die Familie:** Beim Termin oder Geburtstag die Sichtbarkeit „Familie“ wählen und beim Code „Einträge mit Familie“ ankreuzen. Soll auch der Text im Feld **Notiz** sichtbar sein, beim Code zusätzlich „Notizen zu diesen Einträgen“ ankreuzen; ohne das Häkchen bleibt er bei dir. ToDos und private Einträge sieht nie jemand anderes.
 

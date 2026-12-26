@@ -260,13 +260,15 @@ export function nextDuty(plan, after = today()) {
   return date ? { date, type: duty(date) } : null;
 }
 
+export const isFree = (data, d) => !busyEntries(data, d).length && !busyEntries(data, addDays(d, -1)).some((e) => spanOverMidnight(typeById(data, e.type)));
+
 // Die nächsten freien Tage: { duties: Arbeitstage bis dahin (ab heute), from, to, next: erster Dienst danach }.
 // Leere Tage nach dem letzten eingetragenen Dienst zählen nicht: da fehlt nur der Plan.
 // Ein Tag, an dem in der Früh noch ein Nachtdienst endet, ist nicht frei.
 export function freeOutlook(data, from = today()) {
   const last = Object.keys(data.days).filter((d) => d > from && busyEntries(data, d).length).sort().pop();
   if (!last) return null;
-  const free = (d) => !busyEntries(data, d).length && !busyEntries(data, addDays(d, -1)).some((e) => spanOverMidnight(typeById(data, e.type)));
+  const free = (d) => isFree(data, d);
   let duties = 0, d = from;
   for (; d < last && !free(d); d = addDays(d, 1)) if (busyEntries(data, d).length) duties++;
   if (d >= last) return null;
@@ -339,8 +341,32 @@ export function skippedAlarms(data, now = Date.now()) {
 // So zeigt das Vollbild beim Klingeln den Dienst
 const look = (t) => ({ code: t.short || t.name, color: t.color, ink: t.textColor, time: t.start && t.start !== t.end ? `ab ${t.start}` : '' });
 
+// ----- Eigene Wecker ohne Dienst -----
+// data.settings.clocks: [{ id, time, mode: 'tage' | 'frei' | 'einmal', days: [0..6, Sonntag = 0], date, note, vib, on }]
+export const clockName = (c) => c.note || 'Wecker';
+export const nextOnce = (time, now = Date.now()) => { const d = iso(new Date(now)); return at(d, minutes(time)) > now ? d : addDays(d, 1); };
+const monthPlanned = (data, m) => Object.keys(data.days).some((d) => d.startsWith(m) && busyEntries(data, d).length);
+// „frei“ gilt nur in Monaten, in denen schon ein Dienst steht: sonst fehlt nur der Plan
+export function clockRings(data, c, date, planned = (m) => monthPlanned(data, m)) {
+  if (!c.on || !c.time) return false;
+  if (c.mode === 'einmal') return c.date === date;
+  if (c.mode === 'frei') return isFree(data, date) && planned(date.slice(0, 7));
+  return (c.days || []).includes(parse(date).getDay());
+}
+const CLOCK_DAYS = 45; // reicht, weil nach 42 Tagen ohne Öffnen eine Erinnerung kommt
+function clockAlarms(data, now, daysAhead) {
+  const clocks = data.settings?.clocks || [], out = [], months = new Map(), start = iso(new Date(now));
+  if (!clocks.length) return out;
+  const planned = (m) => { if (!months.has(m)) months.set(m, monthPlanned(data, m)); return months.get(m); };
+  for (let i = 0; i <= Math.min(daysAhead, CLOCK_DAYS); i++) {
+    const date = addDays(start, i);
+    for (const c of clocks) if (clockRings(data, c, date, planned)) out.push({ key: `w|${c.id}|${date}`, at: at(date, minutes(c.time)), kind: 'alarm', title: clockName(c), note: '', ...(c.vib ? { vib: true } : {}) });
+  }
+  return out;
+}
+
 function allAlarms(data, now, daysAhead) {
-  const out = [];
+  const out = clockAlarms(data, now, daysAhead);
   const start = iso(new Date(now));
   for (let i = -1; i <= daysAhead; i++) {
     const date = addDays(start, i);
@@ -496,7 +522,7 @@ export function parseEntry(text, now = today()) {
 export function openReminder(list, now = Date.now()) {
   if (!list.some((a) => a.kind === 'alarm')) return null;
   const d = new Date(now);
-  return { key: 'oeffnen', at: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 42, 18).getTime(), kind: 'reminder', title: 'Bitte einmal den Dienstkalender öffnen', note: 'Beim Öffnen werden deine Wecker für die nächsten 90 Tage neu gestellt.' };
+  return { key: 'oeffnen', at: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 42, 18).getTime(), kind: 'reminder', title: 'Bitte einmal den Dienstkalender öffnen', note: 'Beim Öffnen werden deine Wecker neu gestellt.' };
 }
 
 function spanOverMidnight(t) {

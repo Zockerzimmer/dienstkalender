@@ -113,7 +113,9 @@ function widgetPlan() {
   return data.received.find((r) => r.code === chosen) || (!data.types.length && data.received[0]) || null;
 }
 
+// Widget und die Wache über geteilte Pläne auf den aktuellen Stand bringen
 function updateWidget() {
+  watchPlans();
   const r = widgetPlan();
   const name = r?.cache?.owner || r?.name || 'Plan';
   const monthStart = C.today().slice(0, 7) + '-01';
@@ -123,6 +125,7 @@ function updateWidget() {
 }
 
 const snooze = () => data.settings.snooze || 10;
+const gentle = () => !data.settings.loudStart; // Wecker beginnen leise, außer man will es anders
 // Klingeln die Wecker auf diesem Handy? Gilt nur für dieses Gerät und wird darum nicht mit dem Konto abgeglichen.
 const rings = () => localStorage.getItem('dk-ring') !== 'off';
 const myAlarms = (...args) => C.upcomingAlarms(data, ...args).filter((a) => a.kind !== 'alarm' || rings());
@@ -131,7 +134,7 @@ const myAlarms = (...args) => C.upcomingAlarms(data, ...args).filter((a) => a.ki
 function plan() {
   const wa = W.reminder(data);
   const alarms = myAlarms(), open = C.openReminder(alarms);
-  P.setAlarms([...alarms, ...C.previews(data, alarms), ...(open ? [open] : []), ...(wa ? [wa] : [])].map((a) => (a.kind === 'alarm' ? { ...a, snooze: snooze() } : a)));
+  P.setAlarms([...alarms, ...C.previews(data, alarms), ...(open ? [open] : []), ...(wa ? [wa] : [])].map((a) => (a.kind === 'alarm' ? { ...a, snooze: snooze(), ...(gentle() && !a.vib ? { soft: true } : {}) } : a)));
   updateWidget();
 }
 
@@ -222,9 +225,10 @@ async function addCodes(codes, { reset = false } = {}) {
   if (!added.length) throw new Error('Dieser Code oder Link ist ungültig oder gesperrt.');
   change(() => (data.received = [...data.received.filter((x) => !added.some((a) => a.code === x.code)), ...added]));
   toast(added.length > 1 ? `${added.length} Pläne hinzugefügt.` : 'Plan hinzugefügt.');
-  viewing = { plan: added[0].cache, month: C.today().slice(0, 7), offline: false };
+  viewing = { plan: added[0].cache, month: C.today().slice(0, 7), offline: false, code: added[0].code };
   if (reset) { sheetStack = []; tab = 'heute'; render(); }
   openSheet(viewerSheet);
+  askWatch(added);
 }
 
 async function takeLink() {
@@ -315,7 +319,7 @@ function alarmWarning() {
 let plusOpen = false;
 function renderToday() {
   const now = C.today();
-  $('#top').innerHTML = `<div class="row nowrap"><h1 class="grow">${esc(dfmt(now, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1><button class="primary" data-a="plus" aria-expanded="${plusOpen}">+ Neu</button></div>${plusOpen ? `<div class="plusrow">${data.types.length ? `<button data-a="plusduty">${ic('calendar')} Dienst</button>` : ''}<button data-a="new" data-v="${now}" data-kind="event">${ic('pin')} Termin</button><button data-a="new" data-v="${now}" data-kind="todo">${ic('check')} ToDo</button></div>` : ''}`;
+  $('#top').innerHTML = `<div class="row nowrap"><h1 class="grow">${esc(dfmt(now, { weekday: 'long', day: 'numeric', month: 'long' }))}</h1><button class="primary" data-a="plus" aria-expanded="${plusOpen}">+ Neu</button></div>${plusOpen ? `<div class="plusrow">${data.types.length ? `<button data-a="plusduty">${ic('calendar')} Dienst</button>` : ''}<button data-a="new" data-v="${now}" data-kind="event">${ic('pin')} Termin</button><button data-a="new" data-v="${now}" data-kind="todo">${ic('check')} ToDo</button>${P.isAndroid ? `<button data-a="clock" data-v="">${ic('alarm')} Wecker</button>` : ''}</div>` : ''}`;
   const overdue = C.overdueTodos(data);
   const alarm = myAlarms(Date.now(), 14).find((a) => a.kind === 'alarm');
   let html = '';
@@ -561,6 +565,7 @@ function renderMore() {
     row('types', 'palette', 'Schichtarten & Wecker', `${data.types.length} Arten`),
     row('labels', 'moon', 'Nachtdienst-Aufgaben', esc(data.taskLabels.join(', '))),
     row('scan', 'camera', 'Dienstplan fotografieren', 'Deine Zeile vom Ausdruck einlesen'),
+    android && row('clocks', 'bell', 'Eigene Wecker', clocks().length ? `${clocks().length} ohne Dienst` : 'Für alles ohne Dienst'),
     android && row('alarmsetup', 'alarm', 'Wecker einrichten & testen', 'Wichtig auf POCO/Xiaomi'),
     android && row('widget', 'widget', 'Widgets', 'Plan auf dem Startbildschirm'),
   ]) + group('Teilen', [
@@ -576,6 +581,71 @@ function renderMore() {
     row('setup', 'compass', 'Einrichtung wiederholen', 'Schritt für Schritt durch die wichtigsten Einstellungen'),
   ].join('')}</details>`;
 }
+
+// ---------- Eigene Wecker ----------
+const clocks = () => data.settings.clocks || [];
+const CLOCK_MODE = { tage: 'an bestimmten Wochentagen', frei: 'nur an freien Tagen', einmal: 'einmal' };
+const CLOCK_HINT = { tage: '', frei: 'Klingelt an Tagen ohne Dienst, sobald für den Monat ein Plan eingetragen ist. Nach einem Nachtdienst bleibt er still.', einmal: 'Klingelt beim nächsten Mal, wenn es so spät ist, und schaltet sich dann aus.' };
+const WEEK = [[1, 'Mo'], [2, 'Di'], [3, 'Mi'], [4, 'Do'], [5, 'Fr'], [6, 'Sa'], [0, 'So']];
+const clockWhen = (c) => (c.mode !== 'tage' ? CLOCK_MODE[c.mode] : c.days.length === 7 ? 'jeden Tag' : WEEK.filter(([n]) => c.days.includes(n)).map(([, l]) => l).join(', '));
+const clocksSheet = () => {
+  const coming = myAlarms(Date.now(), 45), skipped = C.skippedAlarms(data);
+  const card = (c) => {
+    const own = (a) => a.key.startsWith(`w|${c.id}|`), next = coming.find(own), on = c.on && (c.mode !== 'einmal' || next || skipped.some(own));
+    return `<div class="card row nowrap"><div class="grow" data-a="clock" data-v="${c.id}" role="button" tabindex="0"><b style="font-size:1.6rem">${esc(c.time)}</b><div>${esc(c.note)}</div><div class="detail">${esc(clockWhen(c))}${on && next ? ` · nächstes Mal ${esc(dfmt(C.iso(new Date(next.at))))}` : ''}</div></div><input type="checkbox" class="big" data-c="clockon" data-v="${c.id}" ${on ? 'checked' : ''} aria-label="Wecker ${esc(c.time)} an"></div>`;
+  };
+  return ['Eigene Wecker', `${C.alarmsMuted(data) ? '<div class="card warn">Zurzeit sind alle Wecker aus (Mehr → Einstellungen). Das gilt auch für diese.</div>' : ''}${!rings() ? '<div class="card warn">Auf diesem Handy klingeln keine Wecker (Mehr → Einstellungen).</div>' : ''}
+    ${[...clocks()].sort((a, b) => a.time.localeCompare(b.time)).map(card).join('') || '<div class="card muted">Für alles, was nichts mit dem Dienst zu tun hat. Die Wecker zu deinen Diensten stehen unter Mehr → Schichtarten &amp; Wecker.</div>'}
+    <button class="primary" data-a="clock" data-v="">+ Wecker</button>`];
+};
+const clockSheet = (id) => () => {
+  const c = clocks().find((x) => x.id === id) || { time: '', mode: 'tage', days: [0, 1, 2, 3, 4, 5, 6], note: '' };
+  return [id ? 'Wecker ändern' : 'Neuer Wecker', `<form id="clockform" data-id="${esc(id)}"><label class="field">Uhrzeit<input type="time" name="time" value="${esc(c.time)}" required style="font-size:1.6rem"></label>
+    <label class="field">Wann<select name="mode" data-c="clockmode">${opts(CLOCK_MODE, c.mode)}</select></label><div class="muted" id="clockhint">${CLOCK_HINT[c.mode]}</div>
+    <div class="chips" id="clockdays" ${c.mode === 'tage' ? '' : 'hidden'}>${WEEK.map(([n, l]) => `<label class="day"><input type="checkbox" name="day" value="${n}" ${c.days.includes(n) ? 'checked' : ''}>${l}</label>`).join('')}</div>
+    <label class="field">Notiz (freiwillig)<input name="note" value="${esc(c.note)}" placeholder="z. B. Zug nach Wien" autocomplete="off"></label>
+    <label class="check"><input type="checkbox" name="vib" ${c.vib ? 'checked' : ''}>nur Vibration</label>
+    <div class="row savebar"><button class="primary grow" type="submit">Speichern</button>${id ? `<button type="button" class="danger" data-a="delclock" data-v="${esc(id)}">Löschen</button>` : ''}</div></form>`];
+};
+function submitClock(form) {
+  const f = new FormData(form), id = form.dataset.id || C.uid(), mode = f.get('mode'), days = f.getAll('day').map(Number);
+  if (mode === 'tage' && !days.length) throw new Error('Wähle mindestens einen Wochentag.');
+  const c = { id, time: f.get('time'), mode, days: days.length ? days : [0, 1, 2, 3, 4, 5, 6], note: f.get('note').trim(), vib: f.has('vib'), on: true, ...(mode === 'einmal' ? { date: C.nextOnce(f.get('time')) } : {}) };
+  change(() => (data.settings.clocks = [...clocks().filter((x) => x.id !== id), c]));
+  closeSheet();
+  const next = myAlarms(Date.now(), 45).find((a) => a.key.startsWith(`w|${id}|`));
+  toast(next ? `Klingelt ${new Date(next.at).toLocaleString('de-AT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}.` : 'Gespeichert. Zurzeit klingelt er noch nicht.');
+}
+
+// ---------- Nachricht bei Planänderung ----------
+// Gilt nur für dieses Handy: { Code: true | false }. Ohne Eintrag wurde noch nicht gefragt.
+const watches = () => { try { return JSON.parse(localStorage.getItem('dk-watch')) || {}; } catch { return {}; } };
+function watchPlans() {
+  if (!P.canWatch) return;
+  const w = watches();
+  try {
+    P.watchPlans(data.received.filter((r) => w[r.code] && r.cache && !r.gone).map((r) => { const { server, id, key } = S.parseCode(r.code); return { server, id, key, plan: r.cache }; }));
+  } catch (e) { console.warn(e); } // Wecker und Widget dürfen daran nie scheitern
+}
+function setWatch(codes, on) {
+  localStorage.setItem('dk-watch', JSON.stringify({ ...watches(), ...Object.fromEntries(codes.map((c) => [c, on])) }));
+  watchPlans();
+  if (on && P.alarmStatus()?.notifications === false) { toast('Erlaube dafür noch die Mitteilungen.'); P.openSetting('notifications'); }
+}
+let watchAsk = [];
+function askWatch(list) {
+  if (!P.canWatch) return;
+  const w = watches();
+  watchAsk = list.filter((r) => !(r.code in w)).map((r) => r.code);
+  if (!watchAsk.length) return;
+  setWatch(watchAsk, false); // aus, bis man Ja sagt
+  openSheet(watchSheet);
+}
+const watchSheet = () => {
+  const names = data.received.filter((r) => watchAsk.includes(r.code)).map((r) => r.cache?.owner).filter(Boolean);
+  return ['Bescheid bekommen?', `<div class="card"><b>Soll dieses Handy melden, wenn sich der Plan${names.length ? ` von ${esc(names.join(' und '))}` : ''} ändert?</b><div class="muted">Eine leise Mitteilung mit den geänderten Tagen, zum Beispiel „Di., 29.12.: H2 → KD“. Sie kommt meist innerhalb einiger Stunden.</div></div>
+    <div class="stack"><button class="primary" data-a="watchyes">Ja, bitte melden</button><button data-a="back">Nein, danke</button></div><div class="muted" style="margin-top:.6rem">Ändern kannst du das jederzeit unten im Plan.</div>`];
+};
 
 // ---------- WhatsApp ----------
 let waMonth = C.today().slice(0, 7), waImage = { key: '', url: '' };
@@ -610,7 +680,8 @@ const settingsSheet = () => ['Einstellungen', `<div class="card"><label class="f
     ${P.isAndroid && (account || !rings()) ? `<label class="check"><input type="checkbox" data-c="ringhere" ${rings() ? 'checked' : ''}>Wecker klingeln auf diesem Handy</label><div class="muted">Gilt nur hier, nicht auf deinen anderen Handys.</div>` : ''}
     ${P.isAndroid ? `<div class="row nowrap" style="margin-top:.6rem"><span class="grow">Weckton<div class="muted">${esc(P.toneName())}</div></span><button data-a="picktone">Ändern</button></div>` : ''}
     <label class="field">Schlummern<select data-c="snooze">${opts({ 5: '5 Minuten', 10: '10 Minuten', 15: '15 Minuten', 20: '20 Minuten', 30: '30 Minuten' }, snooze())}</select></label>
-    <div class="muted">Nur Vibration ohne Ton stellst du beim einzelnen Wecker ein: Mehr → Schichtarten &amp; Wecker.</div></div>
+    <label class="check"><input type="checkbox" data-c="gentle" ${gentle() ? 'checked' : ''}>Wecker werden langsam lauter</label><div class="muted">Der Ton beginnt leise und ist nach 45 Sekunden voll da. Nach einer Minute kommt die Vibration dazu.</div>
+    <div class="muted" style="margin-top:.5rem">Nur Vibration ohne Ton stellst du beim einzelnen Wecker ein: Mehr → Schichtarten &amp; Wecker.</div></div>
   <div class="card"><label class="check"><input type="checkbox" data-c="previewon" ${data.settings.preview?.off ? '' : 'checked'}>Vorschau am Vorabend</label>
     ${data.settings.preview?.off ? '' : `<label class="field">Uhrzeit<input type="time" data-c="previewtime" value="${esc(C.previewTime(data))}"></label>`}
     <div class="muted">Leise Mitteilung, zum Beispiel „Morgen: H2 07:00–15:00, Wecker um 05:15“. Nur wenn etwas eingetragen ist.</div></div>
@@ -1120,7 +1191,7 @@ function receivedSheet() {
 }
 
 function viewerSheet() {
-  return [esc(viewing.plan.owner || 'Plan'), planHtml(viewing.plan, viewing.month, viewing.offline)];
+  return [esc(viewing.plan.owner || 'Plan'), planHtml(viewing.plan, viewing.month, viewing.offline) + (P.canWatch && viewing.code ? `<div class="card"><label class="check"><input type="checkbox" data-c="watch" ${watches()[viewing.code] ? 'checked' : ''}>Bei Änderungen benachrichtigen</label><div class="muted">Gilt nur für dieses Handy.</div></div>` : '')];
 }
 
 function planHtml(plan, m, offline, changed = {}) {
@@ -1380,10 +1451,15 @@ const actions = {
     const r = data.received[Number(el.dataset.v)];
     let offline = false;
     try { await fetchReceived(r); } catch (e) { if (!r.cache || e.status === 404) throw e; offline = true; }
-    viewing = { plan: r.cache, month: C.today().slice(0, 7), offline };
+    viewing = { plan: r.cache, month: C.today().slice(0, 7), offline, code: r.code };
     openSheet(viewerSheet);
+    askWatch([r]);
   },
   delreceived: (el) => { change(() => data.received.splice(Number(el.dataset.v), 1)); redraw(); },
+  watchyes: () => { setWatch(watchAsk, true); closeSheet(); },
+  clocks: () => openSheet(clocksSheet),
+  clock: (el) => { plusOpen = false; openSheet(clockSheet(el.dataset.v)); },
+  delclock: (el) => { change(() => (data.settings.clocks = clocks().filter((c) => c.id !== el.dataset.v))); closeSheet(); toast('Wecker gelöscht.', true); },
   vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); dropNewMonth(); linkMode ? renderLinkPage() : redraw(); },
   linkplan: (el) => { showLink(linkPlans[Number(el.dataset.v)]); renderLinkPage(); },
   linkmonth: (el) => { viewing.month = el.dataset.v; dropNewMonth(); renderLinkPage(); },
@@ -1442,7 +1518,7 @@ const actions = {
     $('#checks .checkrow:last-child input:not([type=checkbox])').focus();
   },
   delcheck: (el) => el.closest('.checkrow').remove(),
-  testalarm: (el) => { P.testAlarm(el.dataset.v === 'vib', snooze()); toast('Testwecker in 1 Minute.'); },
+  testalarm: (el) => { P.testAlarm(el.dataset.v === 'vib', snooze(), gentle()); toast('Testwecker in 1 Minute.'); },
   getupdate: () => { if (installing === 'laden') return; if (P.installUpdate(showInstall)) showInstall('laden', 0); else P.openUrl(update); },
   updateweb: () => P.openUrl(update),
   hidebattery: () => { localStorage.setItem('dk-battery', '1'); render(); },
@@ -1471,6 +1547,10 @@ const changes = {
   },
   backupdl: (el) => localStorage.setItem('dk-backup-dl', el.checked ? 'on' : 'off'),
   swapto: (el) => { swapTo = el.value; redraw(); },
+  gentle: (el) => { data.settings.loudStart = !el.checked; persist(); },
+  watch: (el) => setWatch([viewing.code], el.checked),
+  clockon: (el) => { change(() => { const c = clocks().find((x) => x.id === el.dataset.v); c.on = el.checked; if (c.mode === 'einmal') c.date = C.nextOnce(c.time); }); redraw(); },
+  clockmode: (el) => { $('#clockdays').hidden = el.value !== 'tage'; $('#clockhint').textContent = CLOCK_HINT[el.value]; },
   ringhere: (el) => { localStorage.setItem('dk-ring', el.checked ? 'on' : 'off'); plan(); },
   kind: (el) => { const note = el.value === 'note'; for (const f of [$('#dated'), $('#dated2')]) f.hidden = f.disabled = note; if (note) $('#more').open = true; readTitle(); },
   snooze: (el) => { data.settings.snooze = Number(el.value); persist(); },
@@ -1545,6 +1625,7 @@ document.addEventListener('submit', (ev) => {
   const button = ev.submitter;
   guard(async () => {
     if (form.id === 'itemform') submitItem(form);
+    if (form.id === 'clockform') submitClock(form);
     if (form.id === 'shareform') await submitShare(form);
     if (form.id === 'loginform') {
       const f = Object.fromEntries(new FormData(form));
@@ -1695,7 +1776,7 @@ window.addEventListener('hashchange', () => { if (!P.isAndroid && location.hash.
 if (linkMode) startLinkMode(); else {
 render();
 plan();
-takeLink().catch((e) => toast(e.message));
+takeLink().catch((e) => toast(e.message)).then(() => { if (!sheetStack.length) askWatch(data.received.filter((r) => r.cache && !r.gone)); });
 if (!localStorage.getItem('dk-setup') && !data.types.length && !data.received.length) {
   localStorage.setItem('dk-setup', '1');
   setupStep = 0;

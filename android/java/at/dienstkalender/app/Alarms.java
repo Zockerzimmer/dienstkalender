@@ -21,6 +21,8 @@ final class Alarms {
     static final String ALARM_CHANNEL = "wecker";
     static final String NOTE_CHANNEL = "erinnerung";
     static final String VIBRATION_CHANNEL = "wecker_vibration";
+    static final String SOFT_CHANNEL = "wecker_sanft"; // ohne Ton: den spielt SoftAlarm
+    static final String PLAN_CHANNEL = "planaenderung";
     static final int SNOOZE_MINUTES = 10;
     private static final long[] PATTERN = {0, 800, 600};
     private static Vibrator vibrator; // dieselbe Instanz muss starten und stoppen
@@ -57,7 +59,7 @@ final class Alarms {
         AlarmManager am = c.getSystemService(AlarmManager.class);
         PendingIntent fire = pending(c, a);
         long at = a.getLong("at");
-        boolean exact = android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+        boolean exact = exact(c);
         if (!exact) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
         } else if ("alarm".equals(a.optString("kind"))) {
@@ -68,9 +70,28 @@ final class Alarms {
         }
     }
 
+    /** Der volle Wecker nach dem sanften Beginn. Eigene Adresse, damit er den ursprünglichen nicht ersetzt. */
+    static void scheduleLoud(Context c, Intent in, long at) throws Exception {
+        JSONObject a = new JSONObject().put("at", at).put("loud", true).put("kind", "alarm").put("snooze", in.getIntExtra("snooze", SNOOZE_MINUTES)).put("again", in.getBooleanExtra("soft", false) || in.getBooleanExtra("again", false));
+        for (String k : new String[]{"key", "title", "note", "code", "color", "ink", "time"}) a.put(k, in.getStringExtra(k));
+        schedule(c, a);
+    }
+
+    static void cancelLoud(Context c, String key) {
+        try {
+            c.getSystemService(AlarmManager.class).cancel(pending(c, new JSONObject().put("key", key).put("loud", true)));
+        } catch (Exception e) {
+            android.util.Log.e("Dienstkalender", "Wecker abbrechen", e);
+        }
+    }
+
+    static boolean exact(Context c) {
+        return android.os.Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager.class).canScheduleExactAlarms();
+    }
+
     private static PendingIntent pending(Context c, JSONObject a) throws Exception {
         Intent i = new Intent(c, AlarmReceiver.class)
-                .setData(Uri.parse("dk://alarm/" + Uri.encode(a.getString("key"))))
+                .setData(Uri.parse((a.optBoolean("loud") ? "dk://laut/" : "dk://alarm/") + Uri.encode(a.getString("key"))))
                 .putExtra("key", a.getString("key"))
                 .putExtra("kind", a.optString("kind"))
                 .putExtra("title", a.optString("title"))
@@ -80,6 +101,9 @@ final class Alarms {
                 .putExtra("ink", a.optString("ink"))
                 .putExtra("time", a.optString("time"))
                 .putExtra("vib", a.optBoolean("vib"))
+                .putExtra("soft", a.optBoolean("soft"))
+                .putExtra("loud", a.optBoolean("loud"))
+                .putExtra("again", a.optBoolean("again"))
                 .putExtra("snooze", a.optInt("snooze", SNOOZE_MINUTES));
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
@@ -102,6 +126,12 @@ final class Alarms {
             }
         }
         nm.createNotificationChannel(channel(VIBRATION_CHANNEL, "Wecker nur mit Vibration", null));
+        NotificationChannel soft = new NotificationChannel(SOFT_CHANNEL, "Wecker, die leise beginnen", NotificationManager.IMPORTANCE_HIGH);
+        soft.setSound(null, null);
+        soft.enableVibration(false);
+        soft.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(soft);
+        nm.createNotificationChannel(new NotificationChannel(PLAN_CHANNEL, "Änderungen in Plänen von anderen", NotificationManager.IMPORTANCE_LOW));
         nm.createNotificationChannel(new NotificationChannel(NOTE_CHANNEL, "Erinnerungen", NotificationManager.IMPORTANCE_DEFAULT));
     }
 

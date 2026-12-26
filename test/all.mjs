@@ -692,3 +692,17 @@ test('Anderer Dienst: Gutschrift aus Shifter geht mit', () => {
   e.tasks.push({ id: 'x', time: '02:00', label: 'DG', note: '' });
   assert.equal(C.hasOwnDetails(d, e), true);
 });
+
+test('Eigene Wecker: Wochentage, freie Tage, einmal', () => {
+  const d = C.emptyData(), now = new Date(2027, 0, 4, 12).getTime(); // Montag
+  d.types = [{ ...typ('h', 'H2'), group: 'dienst', start: '08:00', end: '20:00' }, { ...typ('n', 'PN'), group: 'dienst', start: '20:00', end: '07:00' }];
+  C.addEntry(d, '2027-01-05', 'h'); C.addEntry(d, '2027-01-06', 'n');
+  const run = (c, days = 6) => { d.settings.clocks = [{ id: 'a', time: '07:30', days: [], note: '', on: true, ...c }]; return C.upcomingAlarms(d, now, days).filter((a) => a.key.startsWith('w|')).map((a) => a.key.slice(4)); };
+  assert.deepEqual(run({ mode: 'tage', days: [1, 3] }), ['2027-01-06']); // Montag 07:30 ist schon vorbei
+  assert.deepEqual(run({ mode: 'frei' }), ['2027-01-08', '2027-01-09', '2027-01-10']); // 7.1.: in der Früh endet der Nachtdienst
+  assert.ok(run({ mode: 'frei' }, 45).every((x) => x.startsWith('2027-01'))); // Februar hat noch keinen Plan
+  assert.deepEqual(run({ mode: 'einmal', date: C.nextOnce('07:30', now) }), ['2027-01-05']);
+  assert.equal(C.nextOnce('13:00', now), '2027-01-04');
+  assert.deepEqual(run({ mode: 'tage', days: [1, 3], on: false }), []);
+  d.settings.alarmsOff = {}; assert.deepEqual(run({ mode: 'tage', days: [3] }), C.alarmsMuted(d) ? [] : ['2027-01-06']);
+});

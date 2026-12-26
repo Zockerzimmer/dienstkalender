@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries><package android:name="com.whatsapp" /></queries>
@@ -45,6 +49,8 @@
         <activity android:name=".AlarmActivity" android:exported="false" android:showWhenLocked="true"
             android:turnScreenOn="true" android:excludeFromRecents="true" android:launchMode="singleInstance"
             android:taskAffinity=".alarm" android:directBootAware="true" />
+        <service android:name=".SoftAlarm" android:exported="false" android:directBootAware="true" android:foregroundServiceType="systemExempted" />
+        <service android:name=".PlanWatch" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".AlarmReceiver" android:exported="false" android:directBootAware="true" />
         <receiver android:name=".Widget" android:exported="false" android:label="@string/widget_name">
             <intent-filter>

@@ -265,6 +265,12 @@ public class MainActivity extends Activity {
             Alarms.replace(MainActivity.this, json);
         }
 
+        /** Pläne, bei denen Änderungen gemeldet werden sollen. */
+        @JavascriptInterface
+        public void watchPlans(String json) throws Exception {
+            PlanWatch.watch(MainActivity.this, json);
+        }
+
         @JavascriptInterface
         public synchronized String takeLink() {
             String link = pendingLink;
@@ -395,8 +401,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void testAlarm(boolean vib, int snooze) throws Exception {
-            Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("kind", "alarm").put("vib", vib).put("snooze", snooze)
+        public void testAlarm(boolean vib, int snooze, boolean soft) throws Exception {
+            Alarms.schedule(MainActivity.this, new JSONObject().put("key", "test").put("soft", soft).put("kind", "alarm").put("vib", vib).put("snooze", snooze)
                     .put("at", System.currentTimeMillis() + 60_000).put("title", "Testwecker").put("note", "So sieht die Notiz zum Wecker aus."));
         }
 

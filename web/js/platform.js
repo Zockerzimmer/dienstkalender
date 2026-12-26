@@ -18,7 +18,10 @@ export const listBackups = () => (A?.listBackups ? JSON.parse(A.listBackups()) :
 export const readBackup = (name) => A.readBackup(name);
 export const alarmStatus = () => (A ? JSON.parse(A.alarmStatus()) : null);
 export const openSetting = (which) => A?.openSetting(which);
-export const testAlarm = (vib, snooze) => A?.testAlarm(!!vib, snooze);
+export const testAlarm = (vib, snooze, soft) => A?.testAlarm(!!vib, snooze, !!soft);
+// Meldet Änderungen in geteilten Plänen, auch wenn die App zu ist
+export const canWatch = !!A?.watchPlans;
+export const watchPlans = (list) => A?.watchPlans?.(JSON.stringify(list));
 // Weckton: Name des gewählten Tons; pickTone öffnet Androids Auswahl, done(ok) meldet das Ergebnis
 export const toneName = () => A?.toneName?.() || '';
 export function pickTone(done) { window.onTone = done; A?.pickTone(); }
