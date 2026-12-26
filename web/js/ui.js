@@ -6,7 +6,8 @@ import * as F from './find.js';
 import { scanSheet, scanActions, scanChanges, setupScan, closeDayPanel } from './scanui.js';
 import { createViewer, exitFullViewer } from './viewer.js';
 import * as W from './whatsapp.js';
-import { convert, cleanLine, plain, RAW_QUERIES, groupFor } from './import.js';
+import { missingStarter } from './starter.js';
+import { convert, cleanLine, plain, RAW_QUERIES } from './import.js';
 
 // ---------- Zustand ----------
 let data = P.load() || C.emptyData();
@@ -506,7 +507,7 @@ function setupSheet() {
     ['Willkommen', `<div class="card">In ein paar Schritten ist alles bereit. Jeden Schritt kannst du überspringen. Später geht es wieder unter <b>Mehr → Selten gebraucht → Einrichtung wiederholen</b>.</div>`],
     ['Dein Name', `<div class="card">So steht dein Name auf dem Dienstplan. Damit findet die App später deine Zeile auf dem Foto.</div><label class="field">Name im Dienstplan<input data-c="ownname" value="${esc(data.settings.scanName || '')}" placeholder="z. B. Nachname" autocomplete="off"></label>`],
     ['Deine Dienste', `${has ? `<div class="card">✓ ${has} Schichtarten sind schon da.</div>` : '<div class="card">Woher kommen deine Dienste?</div>'}
-      <div class="stack">${android ? '<button data-a="import">📦 Aus Shifter übernehmen</button>' : ''}<button data-a="starter">✨ Mit Standard-Diensten beginnen</button><button data-a="received">📥 Ich habe einen Code bekommen</button></div>`],
+      <div class="stack">${android ? '<button data-a="import">📦 Aus Shifter übernehmen</button>' : ''}${missingStarter(data).length ? `<button data-a="starter">✨ ${has ? 'Fehlende Standard-Dienste ergänzen' : 'Mit Standard-Diensten beginnen'}</button>` : ''}<button data-a="received">📥 Ich habe einen Code bekommen</button></div>`],
     ...(android ? [['Wecker', '<div class="card">Damit Wecker zuverlässig klingeln, braucht die App ein paar Erlaubnisse. Besonders wichtig auf POCO/Xiaomi.</div><button class="primary" data-a="alarmsetup">⏰ Wecker einrichten</button>']] : []),
     ['Konto (freiwillig)', `<div class="card">${account ? `✓ Angemeldet als ${esc(account.email)}` : 'Mit einem Konto sind deine Daten online gesichert, und du kannst deinen Plan mit anderen teilen. Du brauchst es nicht, um die App zu benutzen.'}</div><button ${account ? '' : 'class="primary"'} data-a="sharing">👥 ${account ? 'Konto ansehen' : 'Anmelden'}</button>`],
     ...(android ? [['Widget', '<div class="card">Die nächsten Tage direkt auf dem Startbildschirm.</div><button class="primary" data-a="pinwidget">🧩 Widget hinzufügen</button>']] : []),
@@ -643,7 +644,7 @@ function submitItem(form) {
 function typesSheet() {
   const { group, other } = C.typeBlocks(data);
   const card = (t) => `<div class="card row nowrap" data-a="type" data-v="${t.id}" role="button">${badge(t)}<span class="grow">${esc(t.name)}<div class="detail">${esc(t.start && t.start !== t.end ? `${t.start}–${t.end}` : C.GROUPS[t.group])}${t.alarms.length ? ' · ' + t.alarms.length + ' Wecker' : ''}</div></span></div>`;
-  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${group.length && other.length ? '<h2>Wohngruppe</h2>' : ''}${group.map(card).join('')}${other.length ? `<h2>Weitere Schichten</h2>${other.map(card).join('')}` : ''}`];
+  return ['Schichtarten & Wecker', `<button class="primary" data-a="newtype">+ Neue Schichtart</button>${group.length && other.length ? '<h2>Wohngruppe</h2>' : ''}${group.map(card).join('')}${other.length ? `<h2>Weitere Schichten</h2>${other.map(card).join('')}` : ''}${missingStarter(data).length ? `<h2>Standard-Dienste</h2><div class="card"><button data-a="starter">✨ ${missingStarter(data).length} fehlende ergänzen</button><div class="muted" style="margin-top:.4rem">Kürzel, Zeiten und Farben sind schon eingestellt, Wecker nicht. Vorhandene Schichtarten bleiben unverändert.</div></div>` : ''}`];
 }
 
 function typeSheet(id) {
@@ -1011,7 +1012,7 @@ const actions = {
   vmonth: (el) => { viewing.month = shiftMonth(viewing.month, Number(el.dataset.v)); linkMode ? renderLinkPage() : redraw(); },
   linkplan: (el) => { viewing = { plan: linkPlans[Number(el.dataset.v)], month: C.today().slice(0, 7), offline: false }; renderLinkPage(); },
   import: () => { imported = null; openSheet(importSheet); },
-  starter: () => { change(() => (data.types = starterTypes())); render(); if (sheetStack.length) redraw(); },
+  starter: () => { const add = missingStarter(data); change(() => data.types.push(...add)); render(); if (sheetStack.length) redraw(); toast(`${add.length} Schichtarten hinzugefügt.`); },
   settings: () => { openSheet(settingsSheet); searchUpdate(); },
   alarmson: () => { change(() => delete data.settings.alarmsOff); render(); toast('Die Wecker sind wieder an.'); },
   widget: () => openSheet(widgetSheet),
@@ -1076,11 +1077,6 @@ const actions = {
     if (!P.isAndroid) toast('Text kopiert.');
   },
 };
-
-function starterTypes() {
-  const mk = (id, short, name, start, end, col) => ({ id, short, name, group: groupFor(name, short), start, end, start2: '', end2: '', breakMin: 0, breaks: [], color: col, textColor: '#000000', alarms: [], extras: [], taskTemplate: [], hours: start && end ? (C.minutes(end) - C.minutes(start) + 1440) % 1440 : 0 });
-  return [mk('frueh', 'F', 'Frühdienst', '07:00', '15:00', '#f9c74f'), mk('spaet', 'S', 'Spätdienst', '13:00', '21:00', '#90be6d'), mk('nacht', 'N', 'Nachtdienst', '20:00', '07:00', '#8d99ae'), mk('urlaub', 'U', 'Urlaub', '', '', '#43aa8b'), mk('frei', 'frei', 'frei', '', '', '#d8f3dc')];
-}
 
 const changes = {
   done: (el) => { change(() => C.setDone(occFrom(el), el.checked)); if (sheetStack.length) redraw(); else render(); },

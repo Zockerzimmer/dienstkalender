@@ -6,6 +6,7 @@ import { convert, decodeDate, noteLines, cleanLine } from '../web/js/import.js';
 import * as S from '../web/js/sync.js';
 import { start } from '../server/local.mjs';
 import * as F from '../web/js/find.js';
+import { starterTypes, missingStarter } from '../web/js/starter.js';
 import { cellColor, cleanText, weekendsFit } from '../web/js/scan.js';
 
 const type = (id, texto, abre, a, b, dur, extra = {}) => ({ _id: id, texto, abreviatura: abre, horaInicio1: a, horaFinal1: b, tiempoTurno: dur, color: -16732433, colorTexto: -16777216, ...extra });
@@ -495,4 +496,21 @@ test('Suche im ganzen Kalender', () => {
   assert.equal(C.searchAll(d, 'milch', '2027-01-04').notes.length, 1);
   assert.equal(C.searchAll(d, 'ostermontag', '2027-01-04').coming[0].date, '2027-03-29');
   assert.equal(C.searchAll(d, ' ', '2027-01-04').coming.length, 0);
+});
+
+test('Standard-Dienste: ohne Wecker, Vorhandenes bleibt', () => {
+  const all = starterTypes();
+  assert.equal(new Set(all.map((t) => t.id)).size, all.length);
+  assert.equal(new Set(all.map((t) => t.short.toLowerCase())).size, all.length);
+  assert.equal(all.some((t) => t.alarms.length || !C.GROUPS[t.group] || !/^#[0-9a-f]{6}$/.test(t.color)), false);
+  const pn = all.find((t) => t.short === 'PN');
+  assert.deepEqual([pn.name, pn.hours, pn.extras], ['Bereitschaftsdienst', 690, ['std-ng']]);
+  assert.equal(all.find((t) => t.short === 'U').hours, 0);
+  const d = C.emptyData();
+  d.types = [{ ...pn, id: 'x', short: 'ng' }, { ...pn, id: 'y', short: 'H2' }];
+  const add = missingStarter(d);
+  assert.equal(add.length, all.length - 2);
+  assert.deepEqual(add.find((t) => t.short === 'PN').extras, ['x']);
+  d.types.push(...add);
+  assert.equal(missingStarter(d).length, 0);
 });

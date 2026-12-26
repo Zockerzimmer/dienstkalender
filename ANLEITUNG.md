@@ -7,6 +7,8 @@ Beim ersten Start führt ein kurzer Assistent durch Name, Dienste, Wecker, Konto
 1. Am Handy unter [Releases](https://github.com/Zockerzimmer/dienstkalender/releases/latest) die Datei `Dienstkalender.apk` herunterladen.
 2. Die Datei am Handy antippen und „Aus dieser Quelle installieren“ erlauben. Eine Warnung von Play Protect ist möglich, weil die App nicht aus dem Play Store kommt.
 
+**Ohne Shifter anfangen:** In der Einrichtung **Mit Standard-Diensten beginnen** antippen. Dann sind alle Schichtarten mit Kürzel, Zeiten und Farben da, ohne Wecker. Später geht es unter **Mehr → Schichtarten & Wecker** ganz unten; Vorhandenes bleibt unverändert. Bei Urlaub und Zeitausgleich trägst du die Stunden selbst ein, sie hängen vom Stundenausmaß ab.
+
 ## 2. Daten aus Shifter übernehmen
 1. In Shifter eine neue Sicherung erstellen.
 2. In der App: **Mehr → Selten gebraucht → Aus Shifter übernehmen → Datei wählen**.
